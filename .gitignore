@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.exe
+*.dll
+*.bin
+*.dmp
+quarantine/
+out/
+*.egg-info/
+build/
+.pytest_cache/

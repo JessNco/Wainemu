@@ -1,0 +1,14 @@
+{
+ "comment": ["A generic, invented example of a network script (see wainemu/netscript.py). Every name and",
+             "address is reserved for documentation or tests. Sample-specific scripts live in quarantine,",
+             "under <quarantine>/scripts/<sha256>-network.json, never in this repository."],
+ "dns": {"c2.example.invalid": "203.0.113.10", "*.cdn.example.invalid": "203.0.113.11"},
+ "http": [
+  {"host": "c2.example.invalid", "path": "/status", "status": 200, "body_text": "{\"state\":\"up\"}"},
+  {"host": "c2.example.invalid", "path": "/api/*", "method": "POST", "status": 200,
+   "headers": {"Content-Type": "application/octet-stream"}, "body_b64": "AAECAw=="},
+  {"host": "*", "path": "*.bin", "status": 200, "body_text": "MZ-invented-download"},
+  {"host": "*", "path": "*", "status": 404, "body_text": ""}
+ ],
+ "tcp": [{"host": "203.0.113.10", "port": 4444, "replies_text": ["HELLO-INVENTED"]}]
+}

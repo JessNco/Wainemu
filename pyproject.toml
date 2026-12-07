@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wainemu"
+version = "0.4.0"
+description = "A Windows (x64) program emulator for AI agents doing malware analysis, built on Speakeasy."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "speakeasy-emulator==2.1.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+samples = ["requests", "pyzipper"]
+
+[project.scripts]
+emulate-pe = "wainemu.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["wainemu*"]
+
+[tool.setuptools.package-data]
+wainemu = ["data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "sample: needs a real sample from the sample store (skipped when it is not available)",
+]
