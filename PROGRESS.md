@@ -14,11 +14,15 @@ Build of Phases 1 to 5 of `docs/plan.md` (64-bit only), then Go support (branch 
 | 4. Unpacking and dumps | **done 2026-12-07**, test case T2 (and T3) |
 | 5. Hardening on the test case | **done 2026-12-07** (scope extended by the owner that day), test case T3 with invented replies, repeatably |
 | 6 | out of scope (belongs to the owner's other repository) |
-| After 5: Go programs | **in progress 2026-12-08** on `claude/go-support` (state below) |
+| After 5: Go programs | **done 2026-12-08** on `claude/go-support`: Go fixtures pass repeatably; the Go sample reaches payload behaviour (details below) |
 
 ## Status
 
 Phase 5's acceptance line holds; the build stops here (Phase 6 belongs to the owner's other repository).
+Go support (after Phase 5) is done on `claude/go-support`, not merged: `tools/test.sh` on 2026-12-08:
+**58 passed, 0 failed, 1 skipped** (samples in quarantine; 18 min). The skip is the standing test
+case's scripted run, whose network script was not available in this container (expected). Without
+`go`, the 6 Go fixture tests skip; without samples, the sample tests skip.
 
 `tools/test.sh` on 2026-12-07: **50 passed, 0 failed, 0 skipped** (samples in quarantine; 12 min).
 Without samples and without `WAINEMU_SAMPLE_STORE`, the 7 sample tests are skipped and 43 pass.
@@ -122,6 +126,18 @@ per thread.
   markers therefore show "read", not "sent". The run ends on the engine's API-loop limit in the
   program's persistence re-check loop (about 6 simulated hours after start).
 - Nothing the sample produced addressed an analyst or an AI.
+
+### Open points for the owner (Go work)
+
+- Stolen values reach "sent" only if the planted secrets can be decrypted: a consistent fake DPAPI
+  (`CryptUnprotectData` succeeding for the blobs the profile plants) and a Discord token store
+  planted as a real AES-GCM ciphertext of the marker would show the token sent to the C2. It needs a
+  new dependency (`cryptography`, PyPI) and changes the planted files every stealer sees, so it is
+  left for the owner to decide. Browser passwords and cookies would further need `winsqlite3.dll`.
+- The engine's API-loop limit (5,000 calls with no new call site) ends long idle loops of Go programs
+  (every timer and netpoll wake is an API call). It ended the sample's run after its persistence
+  re-check loop had run for about 6 simulated hours, which is a reasonable end; a higher limit only
+  makes runs longer.
 
 ### Decisions (Go work)
 

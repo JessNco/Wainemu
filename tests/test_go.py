@@ -8,13 +8,16 @@ program (tests/fixtures/go) that needs one more of these; each must give its exp
 the same document on a second run (the thread interleaving is deterministic).
 """
 import json
-import shutil
 
 import pytest
 
 from conftest import GO_SAMPLE, QUARANTINE, emulate, fetch_sample, sample_run
 
-pytestmark = pytest.mark.skipif(shutil.which("go") is None, reason="no go command: Go fixtures are not built")
+
+@pytest.fixture(autouse=True)
+def _go_fixtures_built(request):
+    if "run" in request.fixturenames and not (request.getfixturevalue("fx") / "gx_hello.exe").exists():
+        pytest.skip("the Go fixtures are not built: no go command, or its toolchain could not be fetched")
 
 NET = {"dns": {"c2.example.invalid": "203.0.113.10", "ws.example.invalid": "203.0.113.20",
                "exfil.wainemu.invalid": "203.0.113.30"},

@@ -56,8 +56,12 @@ def build_go(out: Path):
         return
     env = {**os.environ, "GOOS": "windows", "GOARCH": "amd64", "CGO_ENABLED": "0", "GOFLAGS": "-mod=mod"}
     for name in GO_FIXTURES:
-        subprocess.run([go, "build", "-trimpath", "-ldflags=-buildid=", "-o", str(out / f"{name}.exe"), f"./{name}"],
-                       cwd=SRC / "go", env=env, check=True)
+        r = subprocess.run([go, "build", "-trimpath", "-ldflags=-buildid=", "-o", str(out / f"{name}.exe"), f"./{name}"],
+                           cwd=SRC / "go", env=env, capture_output=True, text=True)
+        if r.returncode != 0:
+            # Typically: the toolchain named in go.mod could not be fetched. The Go tests then skip.
+            print(f"Go fixture {name} not built: {r.stderr.strip()[-400:]}", file=sys.stderr)
+            return
 
 
 def main(out: Path) -> int:
