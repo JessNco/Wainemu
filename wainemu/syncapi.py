@@ -75,6 +75,35 @@ def install(sess, table):
             return sch.now() + max(0, (v - now_ft + 9999) // 10000)
         return sch.now()
 
+    # ------------------------------------------------------------------ the last error lives in the TEB
+    # The engine keeps it in a Python field only; code that reads TEB+0x68 directly (Go's system call
+    # path, inlined GetLastError) then sees a stale value. Keep the two the same.
+    def set_last_error(code):
+        th = emu.curr_thread
+        if th is None:
+            return
+        th.last_error = code
+        teb = getattr(getattr(th, "teb", None), "address", None)
+        if teb:
+            try:
+                se.mem_write(teb + 0x68, struct.pack("<I", (code or 0) & 0xFFFFFFFF))
+            except Exception:  # noqa: BLE001
+                pass
+
+    def get_last_error():
+        th = emu.curr_thread
+        if th is None:
+            return None
+        teb = getattr(getattr(th, "teb", None), "address", None)
+        if teb:
+            try:
+                return d(teb + 0x68)
+            except Exception:  # noqa: BLE001
+                pass
+        return th.last_error
+    emu.set_last_error = set_last_error
+    emu.get_last_error = get_last_error
+
     # ------------------------------------------------------------------ creation (every path into the engine)
     orig_create = emu.create_thread
 
@@ -548,11 +577,6 @@ def install(sess, table):
             sch.skip_on_success.add(argv[0])
         return 1
     table.replace("kernel32", "SetFileCompletionNotificationModes", set_completion_modes, argc=2)
-
-    def cancel_io(name, func, argv):
-        emu.set_last_error(ERROR_NOT_FOUND)
-        return 0
-    table.replace("kernel32", "CancelIoEx", cancel_io, argc=2)
 
     # Wait completion packets (NtCreateWaitCompletionPacket and friends; Go's high-resolution netpoll sleep).
     def create_wait_packet(name, func, argv):

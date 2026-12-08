@@ -108,6 +108,7 @@ class Session:
         self._t0 = None
         self._stopping = False
         self.sched = None
+        self.ip_names = {}                             # address -> names that resolved to it
         self.budget_quantum = budget.quantum_blocks
         self.budget_drift = budget.drift_blocks
         self._parse_pe()
@@ -189,7 +190,12 @@ class Session:
 
         def get_address(self_, domain):
             ip = sess.net.resolve(domain)
-            return ip if ip else orig_get_address(self_, domain)
+            ip = ip if ip else orig_get_address(self_, domain)
+            if ip:
+                names = sess.ip_names.setdefault(ip, [])
+                if domain.lower() not in names:
+                    names.append(domain.lower())
+            return ip
         netman.NetworkManager.get_address = get_address
 
         def get_response(self_):
@@ -221,11 +227,12 @@ class Session:
 
         def connect(self_, sock, host, port):
             orig_connect(self_, sock, host, port)
-            idx, replies = sess.net.tcp_replies(host, port)
+            idx, replies = sess.net.tcp_replies(host, port, sess.ip_names.get(host, ()))
             sock.curr_packet = io.BytesIO(b"".join(replies))
+            sock._wn_rule = sess.net.tcp_rules[idx] if idx is not None else None
             sess.tcp_log.append({"host": host, "port": port, "rule": idx})
-            if idx is None:
-                sess.limit("network_unscripted", "a socket connection matched no rule of the network script; it gets no data")
+            # A connection with no tcp rule may still be an HTTP exchange answered from the http rules
+            # (wainemu.winsock); what it sends decides whether it is unscripted.
         netman.NetworkManager.connect = connect
 
     # ------------------------------------------------------------------ hooks
