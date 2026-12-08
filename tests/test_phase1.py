@@ -14,8 +14,8 @@ import pytest
 from conftest import TEST_CASE, sample_run
 from wainemu import containment
 
-TOP_KEYS = ["schema", "notice", "sample", "reached", "evidence", "stop", "budgets", "memory_dumps", "untrusted",
-            "limitations", "config"]
+TOP_KEYS = ["schema", "notice", "sample", "reached", "evidence", "stop", "budgets", "threads", "memory_dumps",
+            "untrusted", "limitations", "config"]
 UNTRUSTED_KEYS = ["api_calls", "api_call_counts", "files", "registry", "network", "processes", "environment_checks",
                   "markers", "syscalls", "strings"]
 

@@ -321,8 +321,13 @@ class Session:
             self._periodic()
         sch = self.sched
         if sch is not None:
-            if not sch.adopted:
-                if self.section_of(addr) is not None or not self._is_engine_pc(addr):
+            run = self.emu.curr_run
+            if run is not sch.run:
+                # A new run (the program's entry, a child process, an initializer): its thread becomes
+                # the first thread of a fresh scheduler state, at its first block.
+                if addr == getattr(run, "start_addr", None) or self.section_of(addr) is not None \
+                        or not self._is_engine_pc(addr):
+                    sch.new_run(run)
                     sch.adopt_main()
             elif st["blocks"] >= sch.slice_end or st["blocks"] >= sch.next_drift:
                 sch.on_block(addr, st["blocks"])

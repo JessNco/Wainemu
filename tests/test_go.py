@@ -12,7 +12,7 @@ import shutil
 
 import pytest
 
-from conftest import REPO, emulate
+from conftest import GO_SAMPLE, QUARANTINE, emulate, fetch_sample, sample_run
 
 pytestmark = pytest.mark.skipif(shutil.which("go") is None, reason="no go command: Go fixtures are not built")
 
@@ -81,3 +81,39 @@ def test_go_runs_are_repeatable(run, tmp_path, name):
     a = run(name, "--net-script", str(script))
     b = run(name, "--net-script", str(script))
     assert a.raw and a.raw == b.raw
+
+
+# ---------------------------------------------------------------------------- the Go sample
+# Its script (invented replies to its C2: a WebSocket upgrade and one command) reveals the sample's
+# C2 address, so it is kept in quarantine, never here.
+GO_NET = QUARANTINE / "scripts" / f"{GO_SAMPLE}-network.json"
+
+
+@pytest.mark.sample
+def test_go_sample_gets_past_the_runtime_into_its_c2_loop():
+    """No script: the runtime starts, main runs, the program installs itself and tries its C2."""
+    r = sample_run(GO_SAMPLE)
+    assert r.rc == 0, r.stdout[-2000:]
+    assert r.doc["reached"] == "payload behaviour"
+    socks = r.u["network"]["sockets"]
+    assert any(s["type"] == "connect" for s in socks), "no C2 connection attempt"
+    assert any(s["type"] == "data_out" and "Sec-WebSocket-Key" in (s["untrusted_data"] or {}).get("preview", "")
+               for s in socks), "no WebSocket upgrade request on the wire"
+    assert r.doc["threads"]["threads"] >= 3
+
+
+@pytest.mark.sample
+def test_go_sample_with_invented_c2_replies_steals_repeatably():
+    if not GO_NET.exists():
+        pytest.skip(f"the Go sample's network script is not in quarantine ({GO_NET})")
+    s = json.loads(GO_NET.read_text())
+    assert all("websocket" in r for r in s.get("tcp", [])) and not s.get("http"), "invented WebSocket replies only"
+    a = sample_run(GO_SAMPLE, "--net-script", str(GO_NET))
+    assert a.rc == 0, a.stdout[-2000:]
+    assert a.doc["reached"] == "payload behaviour"
+    msgs = a.u["network"]["websocket_messages"]
+    assert len(msgs) >= 2, "the hello and the reply to the scripted command"
+    assert sum(m["read"] for m in a.u["markers"]) >= 3, "what it steals: planted profile files read"
+    b = emulate(fetch_sample(GO_SAMPLE), QUARANTINE / "test-runs" / "go-repeat", QUARANTINE,
+                "--net-script", str(GO_NET), timeout=900)
+    assert b.raw == a.raw

@@ -46,7 +46,11 @@ def main(job_path: str) -> int:
                           "tsc": "counter from timing.tsc_start, +tsc_step_per_read per read",
                           "cpuid": "answers from the cpu profile over Unicorn's model",
                           "heap": "engine allocator, deterministic for the same inputs",
-                          "scheduling": "the engine runs threads one after another, in creation order",
+                          "scheduling": "the process's threads take turns: at a blocking wait, a yield, a thread's end, and every "
+                                        f"{budget.quantum_blocks} blocks; next is the first ready thread after the "
+                                        "current one in creation order (wainemu.sched)",
+                          "clock": f"simulated: 1 ms per {budget.drift_blocks} blocks, sleeps and timeouts move it, "
+                                   "and when every thread waits it jumps to the earliest timeout",
                           "python_hash_seed": 0},
         "containment": {k: v for k, v in evidence.items() if k != "environment"},
     }

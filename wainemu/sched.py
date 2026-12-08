@@ -79,12 +79,15 @@ class Wait:
     """A thread parked in a blocking call. `ready()` says whether it can return now; `finish()` gives
     the call's return value (and writes its out-parameters)."""
 
-    def __init__(self, sched, objs, wait_all=False, deadline=None, nt=False, alertable=False, special=None):
+    def __init__(self, sched, objs, wait_all=False, deadline=None, nt=False, alertable=False, special=None,
+                 timeout_value=None):
         self.objs = objs
         self.wait_all = wait_all
         self.deadline = deadline
         self.nt = nt
         self.special = special     # callable(thread) -> int | None, for completion ports
+        # What the call returns when the deadline passes (a sleep returns 0, a wait WAIT_TIMEOUT).
+        self.timeout_value = timeout_value if timeout_value is not None else (STATUS_TIMEOUT if nt else WAIT_TIMEOUT)
 
     def try_complete(self, sched, t):
         """Return the call's result if the wait is over (consuming what it waited for), else None."""
@@ -104,7 +107,7 @@ class Wait:
                         sched.consume(o, t)
                         return WAIT_OBJECT_0 + i
         if self.deadline is not None and sched.now() >= self.deadline:
-            return STATUS_TIMEOUT if self.nt else WAIT_TIMEOUT
+            return self.timeout_value
         return None
 
 
@@ -132,6 +135,9 @@ class Sched:
         self.iocp_assoc = {}           # file or socket handle -> (port object, key)
         self.skip_on_success = set()   # handles with FILE_SKIP_COMPLETION_PORT_ON_SUCCESS
         self.deadlock = None
+        self.run = None
+        self.runs_seen = 0
+        self.history = []              # describe() of earlier runs (a parent process, initializers)
 
     # ------------------------------------------------------------------ clock
     def k32(self):
@@ -185,6 +191,21 @@ class Sched:
         t.read_back()
 
     # ------------------------------------------------------------------ adoption of the first thread
+    def new_run(self, run):
+        """Forget the threads of the previous run (it has ended) and start over for `run`."""
+        self.run = run
+        if self.threads:
+            self.runs_seen += 1
+            self.history.append(self._describe())
+        self.threads = []
+        self.by_obj = {}
+        self.cur = None
+        self.pending = None
+        self.iocp_assoc = {}
+        self.skip_on_success = set()
+        self.tls_used = set()
+        self.mutexes = []
+
     def adopt_main(self):
         """Called at the first block of the program: the running thread becomes thread 0, with a full TEB."""
         self.adopted = True
@@ -203,9 +224,10 @@ class Sched:
         self.cur = t
         self.slice_end = self.sess.stats["blocks"] + self.quantum
         # The thread-return trap: a thread's start routine returns here.
-        self.exit_trap = emu.mem_map(0x1000, tag="emu.wainemu.thread_return")
-        self.uc.mem_write(self.exit_trap, b"\xcc" * 16)
-        self.uc.hook_add(U.UC_HOOK_CODE, self._on_thread_return, None, self.exit_trap, self.exit_trap)
+        if self.exit_trap is None:
+            self.exit_trap = emu.mem_map(0x1000, tag="emu.wainemu.thread_return")
+            self.uc.mem_write(self.exit_trap, b"\xcc" * 16)
+            self.uc.hook_add(U.UC_HOOK_CODE, self._on_thread_return, None, self.exit_trap, self.exit_trap)
         # The first thread returns to the engine's end-of-run address; route it through the trap too,
         # so that the process lives on while other threads run (as on Windows).
         self.main_return = struct.unpack("<Q", bytes(self.uc.mem_read(rsp, 8)))[0]
@@ -419,6 +441,9 @@ class Sched:
             self.sess.se.stop()
             return
         if nxt is cur:
+            if cur.ctx is not None:
+                # It waited and its wait is over already (after a clock jump): continue it, with its result.
+                self.load(cur)
             return
         self.switch(nxt)
 
@@ -433,7 +458,13 @@ class Sched:
 
     # ------------------------------------------------------------------ hooks into the run
     def on_block(self, addr, blocks):
-        """From the block hook: the clock drift and preemption."""
+        """From the block hook: a switch left pending by a direct system call, the clock drift and preemption."""
+        if self.pending is not None:
+            # A blocking call made with a `syscall` instruction: the thread's state is complete now, at
+            # the first block after the instruction.
+            self.slice_end = blocks + self.quantum
+            self.after_api()
+            return
         if blocks >= self.next_drift:
             self.next_drift = blocks + self.drift_blocks
             self.advance(1)
@@ -503,6 +534,12 @@ class Sched:
         return placeholder
 
     def describe(self):
+        d = self._describe()
+        if self.history:
+            d["earlier_runs"] = self.history[:16]
+        return d
+
+    def _describe(self):
         return {"threads": len(self.threads), "most_alive_at_once": self.max_threads_seen,
                 "switches": self.switches, "preemptions": self.preemptions,
                 "clock_jumps": self.clock_jumps, "quantum_blocks": self.quantum,

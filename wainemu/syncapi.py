@@ -193,7 +193,7 @@ def install(sess, table):
         if ms == 0:
             sch.pending = "yield"
             return 0
-        sch.block(S.Wait(sch, [], deadline=sch.deadline_after(ms)))
+        sch.block(S.Wait(sch, [], deadline=sch.deadline_after(ms), timeout_value=0))
         return 0
     table.replace("kernel32", "Sleep", sleep, argc=1)
 
@@ -203,7 +203,7 @@ def install(sess, table):
         if ms == 0:
             sch.pending = "yield"
             return 0
-        sch.block(S.Wait(sch, [], deadline=sch.deadline_after(ms)))
+        sch.block(S.Wait(sch, [], deadline=sch.deadline_after(ms), timeout_value=0))
         return 0
     table.replace("kernel32", "SleepEx", sleep_ex, argc=2)
 
@@ -211,7 +211,7 @@ def install(sess, table):
         sess.ui_answers["sleep"] += 1
         dl = nt_deadline(argv[1])
         if dl is None or dl > sch.now():
-            sch.block(S.Wait(sch, [], deadline=dl, nt=True))
+            sch.block(S.Wait(sch, [], deadline=dl, nt=True, timeout_value=S.STATUS_SUCCESS))
         else:
             sch.pending = "yield"
         return S.STATUS_SUCCESS
