@@ -25,8 +25,7 @@ NET = {"dns": {"c2.example.invalid": "203.0.113.10", "ws.example.invalid": "203.
 
 def line(r) -> str:
     """The fixture's result line, as printed to the console (the file preview is capped at 64 bytes)."""
-    out = [c["args"][1] for c in r.u["api_calls"] if c["api"] == "kernel32.WriteConsoleW"]
-    return out[-1].strip("'").replace("\\n", "") if out else ""
+    return r.u["console"].replace("\\x0a", "\n").strip().splitlines()[-1] if r.u["console"] else ""
 
 
 def test_go_hello_reaches_main_and_writes_a_file(run):

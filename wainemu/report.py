@@ -385,6 +385,7 @@ def build(sess, settings: dict) -> dict:
                       "injection_writes": sess.inject_log[:EVENTS_CAP]},
         "environment_checks": checks[:EVENTS_CAP],
         "markers": markers,
+        "console": text(bytes(getattr(sess, "console", b"")), 64 * 1024),
         "syscalls": sess.syscall_log,
         "strings": {"static": strs(strings.get("static")), "in_memory": strs(strings.get("in_memory"))},
     }

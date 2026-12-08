@@ -1,7 +1,8 @@
 # Progress
 
-Build of Phases 1 to 4 of `docs/plan.md` (64-bit only). Engine: Speakeasy, pinned
-`speakeasy-emulator==2.1.0` (the version `docs/phase0.md` evaluated). Branch `claude/wainemu-build`.
+Build of Phases 1 to 5 of `docs/plan.md` (64-bit only), then Go support (branch `claude/go-support`,
+2026-12-08; see "After Phase 5: Go programs" below). Engine: Speakeasy, pinned
+`speakeasy-emulator==2.1.0` (the version `docs/phase0.md` evaluated).
 
 ## Where things are
 
@@ -13,6 +14,7 @@ Build of Phases 1 to 4 of `docs/plan.md` (64-bit only). Engine: Speakeasy, pinne
 | 4. Unpacking and dumps | **done 2026-12-07**, test case T2 (and T3) |
 | 5. Hardening on the test case | **done 2026-12-07** (scope extended by the owner that day), test case T3 with invented replies, repeatably |
 | 6 | out of scope (belongs to the owner's other repository) |
+| After 5: Go programs | **in progress 2026-12-08** on `claude/go-support` (state below) |
 
 ## Status
 
@@ -37,7 +39,7 @@ produced addressed an analyst or an AI.
 |---|---|---|
 | unscripted network exchanges (34 to 49) | invented network script; `HttpQueryInfo` status follows the script; `reply_reads` shows where replies are parsed | `fx_c2check` |
 | APIs answered only from their declaration (14 kinds, 1 to 3 calls each) | `wainemu/missing.py` | `fx_apis2`, `fx_sysdelay` (direct syscall) |
-| threads run only after the creating thread (300+ threads) | `wainemu/threads.py`: a waited-on thread runs at the wait | `fx_threads` |
+| threads run only after the creating thread (300+ threads) | `wainemu/threads.py`: a waited-on thread runs at the wait (replaced by `wainemu/sched.py` in the Go work) | `fx_threads` |
 | C++ unwinding loop (from Phase 0, not hit by this sample) | `wainemu/sehfix.py` | `fx_cxx` |
 | strings decrypted in place were invisible | image dumped at the end of the run | `fx_strdec` |
 | unsupported instructions | none occurred on the test case; nothing to fix | n/a |
@@ -52,8 +54,97 @@ the invented `203.0.113.10:443` in that format. The key and the sample's strings
 - C2 replies are encrypted with a scheme not worked out; the payload's tasks after check-in are not
   reached. Planted-file theft shows as "read" but not "sent", because the beacons are encrypted with
   the payload's own code (marker matching on the wire cannot see through it).
-- Threads that are never waited on still run after the creating thread; scheduling is cooperative.
+- (Fixed by the Go work: threads now run interleaved, preemptively and deterministically.)
 - Direct-syscall numbers cover the Windows 10 x64 low range only.
+
+## After Phase 5: Go programs (branch `claude/go-support`, 2026-12-08)
+
+Task: make Go programs run far enough to show their behaviour. Trigger: an analyst run of a Go 1.27
+x64 remote-control tool and stealer (`8e2b2383…dd82`, stripped, plain `ws://` C2) ended at
+"packer stub" with `engine_invalid_read` at 0x140048709 after 11 s, with no activity recorded.
+
+### What the Go runtime needs that the engine did not give (each fixed in the wrapper, each with a fixture)
+
+| Need (where Go uses it) | Engine gap (docs/engine-bugs.md) | Fix | Fixture |
+|---|---|---|---|
+| TLS slot in the TEB: `g` lives at `gs:[0x1480+8*i]` after `TlsAlloc` (`runtime.wintls`) | #17: TEB is 0x1000 bytes, the PEB follows it, TLS kept in Python; one TEB for all threads | `sched.py`: per-thread 0x2000-byte TEBs, GS follows the running thread; TLS APIs use the TEB | `gx_hello` |
+| Real OS threads: sysmon, Ms started by `startm`/`newm`, stop-the-world for GC | #11: threads run only after the creating run ends | `sched.py`: all threads in one engine run, own registers/stack/TEB, deterministic round robin | all |
+| Blocking waits with timeouts: `semasleep` (`WaitForSingleObject`, `WaitForMultipleObjects` with a timeout), `usleep` (high-resolution waitable timer) | #19: waits return at once, timers do nothing | `syncapi.py`: events, semaphores, mutexes, waitable timers, threads; simulated clock that jumps to the earliest timeout when every thread waits | `gx_sched` |
+| netpoll: completion port, `GetQueuedCompletionStatusEx`, wait completion packets (`NtCreate/Associate/CancelWaitCompletionPacket`) for timed sleeps | #20 | `syncapi.py` | `gx_sched`, `gx_net` |
+| Time: `nanotime` reads KUSER_SHARED_DATA InterruptTime | (the engine writes it when its clock moves) | the clock moves 1 ms per 100,000 blocks and by sleeps/timeouts | `gx_sched` |
+| Last error read from TEB+0x68 after every system call | #18 | `syncapi.py` keeps both | `gx_net` |
+| Resolver `GetAddrInfoW`; sockets: `WSASocketW` + IOCP, `ConnectEx` via `WSAIoctl`, `WSASend`/`WSARecv` overlapped, `SetFileCompletionNotificationModes`, `WSAGetOverlappedResult`, `CancelIoEx` | #21 | `winsock.py` | `gx_net`, `gx_stealer` |
+| HTTP from Go's own client (raw sockets, not WinINet) | the script's `http` rules served WinINet only | `winsock.py`: a connection with no `tcp` rule whose first bytes are an HTTP request is answered from the `http` rules | `gx_net`, `gx_stealer` |
+| WebSocket C2 (`Sec-WebSocket-Accept` checked by clients such as gorilla/websocket) | none (script feature) | `tcp` rule `"websocket": {"messages_text": [...], "mode": "turns"|"after_handshake"}`: computed accept, framed server messages, client frames unmasked into `untrusted.network.websocket_messages` and marker matching | `gx_net` |
+| `os.ReadDir`/`filepath.Glob`: directory handle + `GetFileInformationByHandleEx(File*DirectoryInfo)` | #22 | `files.py` | `gx_stealer` |
+| `GetAdaptersAddresses`, `WSAEnumProtocolsW`, `PowerRegisterSuspendResumeNotification` (runtime, net) | #23 | `missing.install_more`, from the profile (adapter gateway and DNS added to the default profile) | `gx_hello` (no declaration-only answers) |
+| CPU checks (`cpuid` leaves 0, 1, 7; `xgetbv`) | none: Unicorn's model with the profile's vendor/brand was enough | none | `gx_hello` |
+| Vectored exception handlers (`AddVectoredExceptionHandler/ContinueHandler`) | none: registered by the engine; no exception occurred in the fixtures or the sample | none | n/a |
+| A child process (the sample relaunches its installed copy): the engine runs it as a new run | the scheduler adopted only the first run | `Sched.new_run`: each run starts a fresh scheduler state at its first block | the Go sample |
+
+Fixtures (`tests/fixtures/go`, standard library only, built by `tests/fixtures/build.py` with the Go
+toolchain that `go.mod` names; binaries never committed): `gx_hello` (file write, console),
+`gx_sched` (goroutines, channels, a mutex, a timer, a ticker, sleeps), `gx_net` (net/http GET; raw TCP
+WebSocket upgrade with accept check, a masked client frame, a server frame), `gx_stealer` (globs the
+planted Discord token store, reads it, POSTs the token). Tests: `tests/test_go.py` (each fixture's
+expected line, repeatability of two runs byte for byte, the unscripted case, and the Go sample).
+
+Also added: `untrusted.console`, what the program writes to its standard output and error (up to
+64 KB, escaped): for Go it carries the runtime's own fatal-error text and stack trace, which name
+exactly what a run missed. (Suggested in the earlier build session's notes, below.)
+
+Notes forwarded from the earlier build session (session_019uk4aEH7QdpXAD4XqsVFTe, its own Go 1.24
+hello-world on an unpushed branch) were checked against this work: the TEB/PEB overlap as the cause
+of the analyst's crash (confirmed: the first run of `gx_hello` here showed the same `PEB+0x480`
+reads and the same crash in `runtime.stdcall`), the wait completion packet calls, and real thread
+interleaving as the main blocker (confirmed and done). Its TEB fix (moving the PEB, a second TEB
+page shared by all threads) was not used: here each thread has its own TEB, since Go's `g` slot is
+per thread.
+
+### The Go sample (`8e2b2383…dd82`)
+
+- No script: the runtime starts (4 threads), `main` runs, it installs a copy of itself under the
+  user's local application data with a Run key, relaunches the copy (a child process, emulated as
+  the next run), and the copy connects to its hard-coded C2 address and sends a WebSocket upgrade;
+  the unscripted 404 makes it retry with sleeps until the engine's API-loop limit. Level:
+  **payload behaviour**.
+- With the invented reply kept in quarantine (`scripts/<sha256>-network.json`: a WebSocket upgrade
+  and one command message naming the program's own stealer command, found statically from the
+  string switch of its command handler, pclntab-named, never executed): it sends its hello
+  (host name and user id from the fake profile), runs the stealer, reads 4 planted files (Chrome
+  Local State, Login Data, Cookies; the Discord token store, found by a directory search), and
+  sends its stealer report (browser and wallet paths found) over the WebSocket. Repeatable byte for
+  byte. Level: **payload behaviour**.
+- Ceiling: the stolen values themselves are not sent. Browser databases go through
+  `winsqlite3.dll` (`sqlite3_open_v2` etc.), which the engine does not have (stubbed: the open
+  fails, so no passwords or cookies); the Discord and Chrome master keys go through
+  `CryptUnprotectData`, which the engine answers with failure, so no token decrypts. Planted-file
+  markers therefore show "read", not "sent". The run ends on the engine's API-loop limit in the
+  program's persistence re-check loop (about 6 simulated hours after start).
+- Nothing the sample produced addressed an analyst or an AI.
+
+### Decisions (Go work)
+
+1. **One engine run, many threads, switched by the wrapper** (not the engine's run queue): the
+   engine's model (a thread is a later run) cannot express threads that wait for each other. The
+   switch happens after an API call returns (registers are then complete), at the first block after
+   a blocking `syscall`, or in the block hook (preemption), never inside a guest callback.
+2. **Deterministic order**: the next thread is the first ready one after the current one in creation
+   order; preemption every 100,000 blocks (`Budget.quantum_blocks`); the clock moves 1 ms per
+   100,000 blocks (`Budget.drift_blocks`). Both are recorded in `config` and `threads`.
+3. **When every thread waits forever** the run ends with stop reason `all_threads_waiting` (nothing
+   can happen any more), rather than letting a wait return early.
+4. **Per-run scheduler state**: a child process or an initializer is a new engine run; its first
+   thread starts a new scheduler state, and the previous run's summary is kept in
+   `threads.earlier_runs`.
+5. **Sockets complete synchronously when they can** (as Windows does for data already there); a
+   receive is left pending only when the scripted peer still has something to say after the
+   program's next send; otherwise it returns 0 bytes (peer closed). This keeps runs deterministic.
+6. **Go toolchain**: the fixtures name Go 1.27.0 in `go.mod` (the sample's release line); the `go`
+   command fetches that toolchain from the Go module proxy if it is not installed. go.dev itself was
+   not reachable from this container; the proxy is Go's own distribution channel.
+7. **Sample-specific script in quarantine only**, as for the standing test case; the repository's
+   tests check only that its hosts are WebSocket rules and that it is not an `http` script.
 
 ## How to run
 
@@ -77,6 +168,9 @@ Tests that need a real sample are skipped unless the sample is already in quaran
 | `wainemu/engine.py` | the Speakeasy session: block-counting budget, first-execution tracking, rdtsc/cpuid, PEB/TEB/KUSER read log, dumps, engine patches |
 | `wainemu/apihooks.py` | one hook per API (so the engine handler runs once): allocations, frees, protect, injection writes, profile answers, dump triggers, overrides |
 | `wainemu/syscalls.py` | direct `syscall` dispatcher |
+| `wainemu/sched.py`, `wainemu/syncapi.py` | threads, waits, timers, completion ports, the simulated clock (Go work) |
+| `wainemu/winsock.py` | overlapped Winsock, `GetAddrInfoW`, HTTP over raw sockets, WebSocket scripts (Go work) |
+| `wainemu/files.py` | directory handles and listings (Go work) |
 | `wainemu/profile.py`, `wainemu/data/default_profile.json` | machine profile and fake user profile with markers |
 | `wainemu/netscript.py` | scripted network |
 | `wainemu/dumps.py` | quarantine store, PE carving and rebuild |
@@ -123,6 +217,7 @@ Tests that need a real sample are skipped unless the sample is already in quaran
 | `pytest` | PyPI | tests |
 | `requests`, `pyzipper` | PyPI | `tools/fetch_sample.py` only |
 | `mingw-w64` | Ubuntu packages | building the fixtures |
+| Go toolchain (`go` 1.24.7 was installed; it fetches go1.27.0 named in `tests/fixtures/go/go.mod`) | go.dev distribution via the Go module proxy (`golang.org/toolchain`) | building the Go fixtures (optional: Go tests skip without `go`) |
 
 ## Safety record
 
