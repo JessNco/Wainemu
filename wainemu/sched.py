@@ -132,6 +132,8 @@ class Sched:
         self.exit_trap = None
         self.tls_used = set()
         self.next_teb = TEB_AREA
+        self.free_tebs, self.free_stacks, self.retiring = [], [], []
+        self.recycled = 0
         self.iocp_assoc = {}           # file or socket handle -> (port object, key)
         self.skip_on_success = set()   # handles with FILE_SKIP_COMPLETION_PORT_ON_SUCCESS
         self.deadlock = None
@@ -162,13 +164,47 @@ class Sched:
         return self.now() + int(ms)
 
     # ------------------------------------------------------------------ TEBs and GS
+    def _reclaim(self):
+        """TEBs and stacks of ended threads become free once their thread is not the running one (a
+        thread ends while still on its own stack). Programs that start a thread per task create
+        hundreds over a run; without this the TEB area below 4 GB ran out (CreateThread failed)."""
+        keep = []
+        for t in self.retiring:
+            if t is self.cur:
+                keep.append(t)
+                continue
+            if t.teb:
+                self.free_tebs.append(t.teb)
+            if t.stack_lo:
+                self.free_stacks.append(t.stack_lo)
+            self.recycled += 1
+        self.retiring = keep
+
     def _alloc_teb(self) -> int:
+        self._reclaim()
+        if self.free_tebs:
+            teb = self.free_tebs.pop(0)
+            self.uc.mem_write(teb, b"\0" * TEB_SIZE)
+            return teb
         while self.next_teb + TEB_SIZE <= 0x7FFDE000:
             base = self.next_teb
             self.next_teb += TEB_SIZE
             if self.emu.get_address_map(base) is None and self.emu.get_address_map(base + TEB_SIZE - 1) is None:
                 return self.emu.mem_map(TEB_SIZE, base=base, tag="emu.struct.TEB.thread")
+        # The usual area is full of live threads' TEBs: take any free range below 4 GB, from the top down.
+        base = TEB_AREA - TEB_SIZE
+        while base >= 0x10000000:
+            if self.emu.get_address_map(base) is None and self.emu.get_address_map(base + TEB_SIZE - 1) is None:
+                return self.emu.mem_map(TEB_SIZE, base=base, tag="emu.struct.TEB.thread")
+            base -= TEB_SIZE
         raise RuntimeError("no room for another TEB below 4 GB")
+
+    def _alloc_stack(self) -> int:
+        if self.free_stacks:
+            stack = self.free_stacks.pop(0)
+            self.uc.mem_write(stack, b"\0" * STACK_SIZE)
+            return stack
+        return self.emu.mem_map(STACK_SIZE, tag="emu.stack.thread")
 
     def _set_gs(self, teb: int):
         uc = self.uc
@@ -197,6 +233,13 @@ class Sched:
         if self.threads:
             self.runs_seen += 1
             self.history.append(self._describe())
+            # The previous run has ended: all its TEBs and its own thread stacks are free again.
+            for t in self.threads:
+                if t.teb:
+                    self.free_tebs.append(t.teb)
+                if t.stack_lo:
+                    self.free_stacks.append(t.stack_lo)
+            self.retiring = []
         self.threads = []
         self.by_obj = {}
         self.cur = None
@@ -242,7 +285,7 @@ class Sched:
                 if getattr(r, "thread", None) is obj:
                     q.remove(r)
         teb = self._alloc_teb()
-        stack = emu.mem_map(STACK_SIZE, tag="emu.stack.thread")
+        stack = self._alloc_stack()
         hi = stack + STACK_SIZE
         main = self.threads[0]
         # TEB: a copy of the first thread's NT_TIB-and-after header, with this thread's own values.
@@ -508,6 +551,8 @@ class Sched:
         self.reschedule("exit")
 
     def finish_thread(self, t, code):
+        if t.state != "done":
+            self.retiring.append(t)
         t.state = "done"
         t.exit_code = code
         t.ctx = None
@@ -543,6 +588,7 @@ class Sched:
         return {"threads": len(self.threads), "most_alive_at_once": self.max_threads_seen,
                 "switches": self.switches, "preemptions": self.preemptions,
                 "clock_jumps": self.clock_jumps, "quantum_blocks": self.quantum,
+                "tebs_and_stacks_reused": self.recycled,
                 "drift_blocks_per_ms": self.drift_blocks,
                 "simulated_ms": self.now(),
                 "states": [{"seq": t.seq, "state": t.state, "exit_code": t.exit_code} for t in self.threads[:64]]}
