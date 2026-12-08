@@ -2,12 +2,17 @@
 
 Acceptance: an anti-VM fixture takes its "real machine" branch; a fixture that reads a planted
 token reports the marker; the test case reaches T1, or its limitations name the exact check it failed."""
+import base64
+import hashlib
 import json
 import re
+import struct
 
 import pytest
 
 from conftest import TEST_CASE, sample_run
+from Crypto.Cipher import AES
+from wainemu import fakesecrets
 from wainemu import profile as profmod
 
 
@@ -28,8 +33,10 @@ def test_planted_token_read_and_sent_is_reported(run):
     assert m["discord-token"]["read"] and m["discord-token"]["sent"]
     assert m["chrome-local-state"]["read"] and not m["chrome-local-state"]["sent"]
     assert not m["exodus-wallet"]["opened"]
-    marker = m["discord-token"]["marker"]
-    assert marker in r.u["network"]["http_requests"][0]["untrusted_body"]["preview"]
+    # The token store holds the token encrypted, as Discord desktop does; this stealer sends it as
+    # stored (no decryption), and that encrypted form counts as the marker leaving.
+    stored = fakesecrets.discord_token(profmod.load_profile(), m["discord-token"]["marker"]).split(":", 1)[1]
+    assert stored in r.u["network"]["http_requests"][0]["untrusted_body"]["preview"]
     assert r.doc["reached"] == "payload behaviour"
 
 
@@ -77,8 +84,39 @@ def test_planted_files_hold_distinct_markers():
     marks = [f["marker"] for f in files]
     assert len(set(marks)) == len(marks) >= 10
     for f in files:
-        assert f["marker"].encode() in f["content"]
         assert re.fullmatch(r"WNMK[0-9A-F]{16}", f["marker"])
+        if not f["forms"]:
+            assert f["marker"].encode() in f["content"]
+            continue
+        # Encrypted values (Chromium "v10", Discord's token): stored in the file, and the profile's
+        # own keys decrypt them to the marker.
+        for form in f["forms"]:
+            assert form in f["content"]
+            v = form if form.startswith(b"v10") else base64.b64decode(form)
+            app = "discord" if f["role"].startswith("discord") else "chrome"
+            plain = AES.new(fakesecrets.app_key(prof, app), AES.MODE_GCM, nonce=v[3:15]).decrypt_and_verify(v[15:-16], v[-16:])
+            assert plain == f["marker"].encode()
+
+
+def test_planted_profile_is_consistent_like_a_real_one(tmp_path):
+    """Local State keys unprotect (with the profile's invented data protection) to the keys that
+    encrypt the planted values; the browser databases are real SQLite databases."""
+    import sqlite3
+    from speakeasy.winenv.api.usermode import crypt32
+    prof = profmod.load_profile()
+    files = {f["role"]: f for f in profmod.planted_files(prof)}
+    for app, role in (("chrome", "chrome-local-state"), ("discord", "discord-local-state")):
+        blob = base64.b64decode(json.loads(files[role]["content"])["os_crypt"]["encrypted_key"])
+        assert blob.startswith(b"DPAPI")
+        version, provider = struct.unpack_from("<I16s", blob, 5)
+        assert (version, provider) == (crypt32.DPAPI_VERSION, crypt32.DPAPI_PROVIDER)
+        assert "wainemu invented".encode("utf-16le") in blob, "the blob says it is invented"
+    assert fakesecrets.dpapi_master(prof) != hashlib.sha256(b"speakeasy dpapi master key").digest()
+    for role, table in (("chrome-login-data", "logins"), ("chrome-cookies", "cookies"), ("chrome-web-data", "credit_cards")):
+        db = tmp_path / f"{role}.db"
+        db.write_bytes(files[role]["content"])
+        con = sqlite3.connect(db)
+        assert con.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 1
 
 
 @pytest.mark.sample

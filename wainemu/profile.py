@@ -18,6 +18,8 @@ from pathlib import Path
 
 from speakeasy.config import SpeakeasyConfig
 
+from . import fakesecrets
+
 # The address every unknown host name resolves to: TEST-NET-3, never a real host.
 DEFAULT_DNS_ADDRESS = "203.0.113.200"
 
@@ -68,21 +70,11 @@ def user_dirs(prof: dict) -> dict:
 # ------------------------------------------------------------------ fake user profile with markers
 # Each planted file holds a marker: a unique, recognisable value. If the marker is later seen in a
 # file read, or in anything the sample sends, the output says "read marker X" / "sent marker X".
+# Plain-text planted files: (role, path template, content template; {m} is the marker).
 PLANTED = [
-    # role, path template, content template ({m} is the marker)
-    ("chrome-local-state", "{localappdata}\\Google\\Chrome\\User Data\\Local State",
-     '{{"os_crypt":{{"encrypted_key":"RFBBUEkB{m}"}},"profile":{{"info_cache":{{"Default":{{"name":"Person 1"}}}}}}}}'),
-    ("chrome-login-data", "{localappdata}\\Google\\Chrome\\User Data\\Default\\Login Data",
-     "SQLite format 3\x00 logins https://accounts.example.test/ user=daniel.m password_value=v10{m}"),
-    ("chrome-cookies", "{localappdata}\\Google\\Chrome\\User Data\\Default\\Network\\Cookies",
-     "SQLite format 3\x00 cookies .example.test session_id encrypted_value=v10{m}"),
-    ("chrome-web-data", "{localappdata}\\Google\\Chrome\\User Data\\Default\\Web Data",
-     "SQLite format 3\x00 credit_cards name_on_card=Daniel Mitchell card_number_encrypted=v10{m}"),
     ("metamask-vault", "{localappdata}\\Google\\Chrome\\User Data\\Default\\Local Extension Settings\\"
      "nkbihfbeogaeaoehlefnkodbefgpgknn\\000003.log",
      '{{"vault":"{{\\"data\\":\\"{m}\\",\\"iv\\":\\"aXY=\\",\\"salt\\":\\"c2FsdA==\\"}}"}}'),
-    ("discord-token", "{appdata}\\discord\\Local Storage\\leveldb\\000005.ldb",
-     "_https://discord.com\x00\x01token\x00\"dQw4w9WgXcQ:{m}\""),
     ("exodus-wallet", "{appdata}\\Exodus\\exodus.wallet\\seed.seco", "SECO\x00\x00\x00\x01{m}"),
     ("electrum-wallet", "{appdata}\\Electrum\\wallets\\default_wallet",
      '{{"keystore":{{"type":"bip32","xprv":"xprv{m}"}},"wallet_type":"standard"}}'),
@@ -97,20 +89,93 @@ PLANTED = [
     ("documents-passwords", "{documents}\\passwords.txt", "bank: daniel.m / {m}\n"),
 ]
 
+CHROME = "{localappdata}\\Google\\Chrome\\User Data"
+# Fixed times (Chromium counts microseconds since 1601): the profile's data is invented and constant.
+CHROME_TIME = 13370000000000000
+
 
 def marker_for(role: str, seed: int) -> str:
     h = hashlib.sha256(f"wainemu-marker:{seed}:{role}".encode()).hexdigest()[:16].upper()
     return f"WNMK{h}"
 
 
+def _local_state(prof, app, m):
+    return json.dumps({"os_crypt": {"encrypted_key": fakesecrets.local_state_encrypted_key(prof, app)},
+                       "profile": {"info_cache": {"Default": {"name": "Person 1", "user_name": f"dmitch.{m}@example.test"}}}},
+                      separators=(",", ":")).encode()
+
+
+def _login_data(prof, m):
+    return fakesecrets.sqlite_bytes(
+        ["CREATE TABLE logins (origin_url VARCHAR NOT NULL, action_url VARCHAR, username_element VARCHAR, "
+         "username_value VARCHAR, password_element VARCHAR, password_value BLOB, submit_element VARCHAR, "
+         "signon_realm VARCHAR NOT NULL, date_created INTEGER NOT NULL, blacklisted_by_user INTEGER NOT NULL, "
+         "scheme INTEGER NOT NULL, times_used INTEGER, date_last_used INTEGER NOT NULL DEFAULT 0, "
+         "id INTEGER PRIMARY KEY AUTOINCREMENT)"],
+        {"logins": (["origin_url", "action_url", "username_element", "username_value", "password_element",
+                     "password_value", "submit_element", "signon_realm", "date_created", "blacklisted_by_user",
+                     "scheme", "times_used", "date_last_used"],
+                    [("https://accounts.example.test/", "https://accounts.example.test/login", "email",
+                      "daniel.m@example.test", "password", fakesecrets.v10(prof, "chrome", "login", m.encode()), "",
+                      "https://accounts.example.test/", CHROME_TIME, 0, 0, 3, CHROME_TIME)])})
+
+
+def _cookies(prof, m):
+    return fakesecrets.sqlite_bytes(
+        ["CREATE TABLE cookies (creation_utc INTEGER NOT NULL, host_key TEXT NOT NULL, top_frame_site_key TEXT NOT "
+         "NULL, name TEXT NOT NULL, value TEXT NOT NULL, encrypted_value BLOB NOT NULL, path TEXT NOT NULL, "
+         "expires_utc INTEGER NOT NULL, is_secure INTEGER NOT NULL, is_httponly INTEGER NOT NULL, last_access_utc "
+         "INTEGER NOT NULL, has_expires INTEGER NOT NULL, is_persistent INTEGER NOT NULL, priority INTEGER NOT "
+         "NULL, samesite INTEGER NOT NULL, source_scheme INTEGER NOT NULL, source_port INTEGER NOT NULL, "
+         "last_update_utc INTEGER NOT NULL)"],
+        {"cookies": (["creation_utc", "host_key", "top_frame_site_key", "name", "value", "encrypted_value", "path",
+                      "expires_utc", "is_secure", "is_httponly", "last_access_utc", "has_expires", "is_persistent",
+                      "priority", "samesite", "source_scheme", "source_port", "last_update_utc"],
+                     [(CHROME_TIME, ".example.test", "", "session_id", "",
+                       fakesecrets.v10(prof, "chrome", "cookie", m.encode()), "/", CHROME_TIME + 10 ** 13, 1, 1,
+                       CHROME_TIME, 1, 1, 1, 0, 2, 443, CHROME_TIME)])})
+
+
+def _web_data(prof, m):
+    return fakesecrets.sqlite_bytes(
+        ["CREATE TABLE credit_cards (guid VARCHAR PRIMARY KEY, name_on_card VARCHAR, expiration_month INTEGER, "
+         "expiration_year INTEGER, card_number_encrypted BLOB, date_modified INTEGER NOT NULL DEFAULT 0, origin "
+         "VARCHAR DEFAULT '', use_count INTEGER NOT NULL DEFAULT 0, use_date INTEGER NOT NULL DEFAULT 0, "
+         "billing_address_id VARCHAR, nickname VARCHAR)"],
+        {"credit_cards": (["guid", "name_on_card", "expiration_month", "expiration_year", "card_number_encrypted",
+                           "date_modified", "origin", "use_count", "use_date", "billing_address_id", "nickname"],
+                          [("00000000-0000-4000-8000-00000000c0de", "Daniel Mitchell", 8, 2029,
+                            fakesecrets.v10(prof, "chrome", "card", m.encode()), 1700000000, "", 2, 1700000000, "", "")])})
+
+
 def planted_files(prof: dict) -> list[dict]:
+    """The fake user's files. Each holds one unique marker; `forms` are other byte strings that, seen
+    leaving the program, also mean the marker left (the encrypted form a stealer may send as is)."""
     dirs = user_dirs(prof)
     seed = prof["clock"]["random_seed"]
     out = []
-    for role, path_t, content_t in PLANTED:
+
+    def add(role, path, content_fn, forms_fn=None):
         m = marker_for(role, seed)
-        out.append({"role": role, "path": path_t.format(**dirs), "marker": m,
-                    "content": content_t.format(m=m).encode("latin-1")})
+        content = content_fn(m)
+        out.append({"role": role, "path": path.format(**dirs), "marker": m, "content": content,
+                    "forms": forms_fn(m) if forms_fn else []})
+
+    add("chrome-local-state", CHROME + "\\Local State", lambda m: _local_state(prof, "chrome", m))
+    add("chrome-login-data", CHROME + "\\Default\\Login Data", lambda m: _login_data(prof, m),
+        lambda m: [fakesecrets.v10(prof, "chrome", "login", m.encode())])
+    add("chrome-cookies", CHROME + "\\Default\\Network\\Cookies", lambda m: _cookies(prof, m),
+        lambda m: [fakesecrets.v10(prof, "chrome", "cookie", m.encode())])
+    add("chrome-web-data", CHROME + "\\Default\\Web Data", lambda m: _web_data(prof, m),
+        lambda m: [fakesecrets.v10(prof, "chrome", "card", m.encode())])
+    for role, path_t, content_t in PLANTED[:1]:
+        add(role, path_t, lambda m, t=content_t: t.format(m=m).encode("latin-1"))
+    add("discord-token", "{appdata}\\discord\\Local Storage\\leveldb\\000005.ldb",
+        lambda m: b"_https://discord.com\x00\x01token\x00\"" + fakesecrets.discord_token(prof, m).encode() + b"\"",
+        lambda m: [fakesecrets.discord_token(prof, m).split(":", 1)[1].encode()])
+    for role, path_t, content_t in PLANTED[1:]:
+        add(role, path_t, lambda m, t=content_t: t.format(m=m).encode("latin-1"))
+    add("discord-local-state", "{appdata}\\discord\\Local State", lambda m: _local_state(prof, "discord", m))
     return out
 
 

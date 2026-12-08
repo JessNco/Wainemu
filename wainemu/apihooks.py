@@ -267,6 +267,8 @@ def install(sess, se):
     from . import winsock, files
     winsock.install(sess, table)
     files.install(sess, table)
+    from . import sqlite
+    sqlite.install(sess, table)
 
     # ---------------------------------------------------------------- console output
     # What the program writes to its standard output and error (a Go program's fatal error and stack
