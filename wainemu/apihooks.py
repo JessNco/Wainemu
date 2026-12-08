@@ -260,9 +260,9 @@ def install(sess, se):
     table.replace("wininet", "HttpQueryInfoA", status_code)
     table.replace("wininet", "HttpQueryInfoW", status_code)
 
-    from . import threads, missing
-    threads.install(sess, table)
+    from . import syncapi, missing
     missing.install(sess, table)
+    syncapi.install(sess, table)
 
     # ---------------------------------------------------------------- named-API dump triggers
     fired = set()

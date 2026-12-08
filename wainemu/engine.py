@@ -54,6 +54,8 @@ class Budget:
     max_api_calls: int = 3_000_000
     max_trace_events: int = 2_000_000
     max_dump_bytes: int = 512 * 1024 * 1024
+    quantum_blocks: int = 100_000                     # a thread runs at most this many blocks before the next one
+    drift_blocks: int = 100_000                       # the simulated clock moves 1 ms every this many blocks
 
 
 @dataclass
@@ -105,6 +107,9 @@ class Session:
         self.reply_reads = []
         self._t0 = None
         self._stopping = False
+        self.sched = None
+        self.budget_quantum = budget.quantum_blocks
+        self.budget_drift = budget.drift_blocks
         self._parse_pe()
 
     # ------------------------------------------------------------------ limitations
@@ -307,6 +312,13 @@ class Session:
         st["blocks"] += 1
         if st["blocks"] >= self._next_event:
             self._periodic()
+        sch = self.sched
+        if sch is not None:
+            if not sch.adopted:
+                if self.section_of(addr) is not None or not self._is_engine_pc(addr):
+                    sch.adopt_main()
+            elif st["blocks"] >= sch.slice_end or st["blocks"] >= sch.next_drift:
+                sch.on_block(addr, st["blocks"])
         if self.deferred_unhooks:
             for h in self.deferred_unhooks:
                 self.uc.hook_del(h)

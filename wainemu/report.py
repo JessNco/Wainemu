@@ -148,11 +148,6 @@ def build(sess, settings: dict) -> dict:
     if len(api_events) > API_CALLS_IN_DOC:
         sess.limit("output_capped", f"api_calls holds the first {API_CALLS_IN_DOC} of {len(api_events)} calls; "
                    "all are in trace.jsonl")
-    threads = counts.get("kernel32.CreateThread", 0)
-    deferred = threads - getattr(sess, "threads_run_on_wait", 0)
-    if deferred > 0:
-        sess.limit("threads_deferred", "threads that were never waited on run only after the creating thread "
-                   "ends (a waited-on thread runs at the wait)", count_threads=deferred)
 
     # ------------------------------------------------------------------ files
     planted = {pf["path"].lower(): pf for pf in profmod.planted_files(sess.prof)}
@@ -360,6 +355,9 @@ def build(sess, settings: dict) -> dict:
                       "max_seconds": sess.budget.max_seconds, "api_calls_used": len(api_events),
                       "max_api_calls": sess.budget.max_api_calls, "api_loop_calls": sess.budget.api_loop_calls,
                       "distinct_blocks": len(sess._seen), "dump_bytes_used": sess.quarantine.used}
+    sch = getattr(sess, "sched", None)
+    if sch is not None:
+        doc["threads"] = sch.describe()
     doc["memory_dumps"] = [{k: v for k, v in r.items() if k != "path"} for r in sess.quarantine.records]
     doc["untrusted"] = {
         "api_calls": api_calls,
