@@ -160,3 +160,148 @@ def install(sess, table):
     for api, t in (("IsCharUpperW", str.isupper), ("IsCharLowerW", str.islower), ("IsCharAlphaW", str.isalpha),
                    ("IsCharAlphaNumericW", str.isalnum)):
         table.replace("user32", api, char_test(t), argc=1)
+
+
+def install_more(sess, table):
+    """APIs that Go programs (the runtime and its net and os packages) call, added for Go support."""
+    se, emu, prof = sess.se, sess.emu, sess.prof
+    import ipaddress
+
+    def wd(a, v):
+        if a:
+            se.mem_write(a, struct.pack("<I", v & 0xFFFFFFFF))
+
+    def wq(a, v):
+        if a:
+            se.mem_write(a, struct.pack("<Q", v & 0xFFFFFFFFFFFFFFFF))
+
+    # Go's runtime asks to hear about suspend and resume; there is nothing to hear.
+    def power_notify(name, func, argv):
+        h = emu.get_handle_table().new_handle(object())
+        wq(argv[2], h)
+        return 0
+    table.replace("powrprof", "PowerRegisterSuspendResumeNotification", power_notify, argc=3)
+    table.replace("powrprof", "PowerUnregisterSuspendResumeNotification", lambda n, f, a: 0, argc=1)
+
+    # ------------------------------------------------------------ network adapters (the profile's one adapter)
+    net = prof["network"]
+
+    def adapter_block(base):
+        """IP_ADAPTER_ADDRESSES_LH for the profile's Ethernet adapter, laid out at `base`."""
+        ip = ipaddress.ip_address(net["ip_address"])
+        mask = ipaddress.ip_network(f"0.0.0.0/{net['subnet_mask']}").prefixlen
+        gw = ipaddress.ip_address(net.get("gateway", str(ipaddress.ip_network(f"{ip}/{mask}", strict=False)[1])))
+        dns = ipaddress.ip_address(net.get("dns_server", str(gw)))
+        mac = bytes(int(x, 16) for x in net["mac_address"].replace(":", "-").split("-"))
+        name = b"{4D36E972-E325-11CE-BFC1-08002BE10318}\0"
+        desc = (net["adapter_description"] + "\0").encode("utf-16-le")
+        friendly = "Ethernet\0".encode("utf-16-le")
+        suffix = "\0".encode("utf-16-le")
+        off = {"ad": 0, "uni": 0x1C0, "dns": 0x200, "gw": 0x220, "sa_uni": 0x240, "sa_dns": 0x250, "sa_gw": 0x260,
+               "pfx": 0x270, "sa_pfx": 0x2A0, "name": 0x2B0}
+        off["desc"] = off["name"] + len(name) + (-(off["name"] + len(name)) % 2)
+        off["friendly"] = off["desc"] + len(desc)
+        off["suffix"] = off["friendly"] + len(friendly)
+        size = off["suffix"] + len(suffix)
+        buf = bytearray(size)
+        A = lambda k: base + off[k]   # noqa: E731
+
+        def sockaddr(ipa):
+            return struct.pack("<HH4s8x", 2, 0, ipa.packed)
+        ad = bytearray(0x1C0)
+        struct.pack_into("<II", ad, 0x00, 0x1C0, 7)                     # Length, IfIndex
+        struct.pack_into("<QQQQQQQQQ", ad, 0x08, 0, A("name"), A("uni"), 0, 0, A("dns"), A("suffix"), A("desc"),
+                         A("friendly"))
+        ad[0x50:0x50 + len(mac)] = mac
+        struct.pack_into("<IIIII", ad, 0x58, len(mac), 0x1C5, 1500, 6, 1)   # flags, Mtu, IfType ethernet, OperStatus up
+        struct.pack_into("<I", ad, 0x6C, 7)
+        struct.pack_into("<Q", ad, 0xB0, A("pfx"))
+        struct.pack_into("<QQ", ad, 0xB8, 1_000_000_000, 1_000_000_000)
+        struct.pack_into("<Q", ad, 0xD0, A("gw"))
+        struct.pack_into("<II", ad, 0xD8, 25, 25)
+        struct.pack_into("<Q", ad, 0xE0, (6 << 48) | (1 << 24))
+        struct.pack_into("<I", ad, 0x110, 1)                            # NET_IF_CONNECTION_DEDICATED
+        buf[0:0x1C0] = ad
+        uni = bytearray(0x40)
+        struct.pack_into("<IIQQi", uni, 0, 0x40, 0, 0, A("sa_uni"), 16)
+        struct.pack_into("<IIIIIIB", uni, 0x20, 3, 3, 4, 0xFFFFFFFF, 0xFFFFFFFF, 86400, mask)   # DHCP, preferred
+        buf[off["uni"]:off["uni"] + 0x40] = uni
+        for k, sa_k, ipa in (("dns", "sa_dns", dns), ("gw", "sa_gw", gw)):
+            buf[off[k]:off[k] + 0x20] = struct.pack("<IIQQi4x", 0x20, 0, 0, A(sa_k), 16)
+            buf[off[sa_k]:off[sa_k] + 16] = sockaddr(ipa)
+        buf[off["sa_uni"]:off["sa_uni"] + 16] = sockaddr(ip)
+        pnet = ipaddress.ip_network(f"{ip}/{mask}", strict=False).network_address
+        buf[off["pfx"]:off["pfx"] + 0x30] = struct.pack("<IIQQi4xI", 0x30, 0, 0, A("sa_pfx"), 16, mask).ljust(0x30, b"\0")
+        buf[off["sa_pfx"]:off["sa_pfx"] + 16] = sockaddr(pnet)
+        for k, v in (("name", name), ("desc", desc), ("friendly", friendly), ("suffix", suffix)):
+            buf[off[k]:off[k] + len(v)] = v
+        return bytes(buf)
+
+    def get_adapters_addresses(name, func, argv):
+        family, _flags, _res, out, psize = argv[0] & 0xFFFFFFFF, argv[1], argv[2], argv[3], argv[4]
+        if family not in (0, 2):                     # AF_UNSPEC, AF_INET; IPv6 only: none here
+            return 232                               # ERROR_NO_DATA
+        need = len(adapter_block(0))
+        have = struct.unpack("<I", bytes(se.mem_read(psize, 4)))[0] if psize else 0
+        if not out or have < need:
+            wd(psize, need)
+            return 111                               # ERROR_BUFFER_OVERFLOW
+        se.mem_write(out, adapter_block(out))
+        sess.ui_answers["network_adapters"] += 1
+        return 0
+    table.replace("iphlpapi", "GetAdaptersAddresses", get_adapters_addresses, argc=5)
+
+    # ------------------------------------------------------------ Winsock catalogue: one IFS TCP/IP provider
+    def enum_protocols(name, func, argv):
+        _protos, buf, plen = argv[0], argv[1], argv[2]
+        size = 628                                   # sizeof(WSAPROTOCOL_INFOW)
+        have = struct.unpack("<I", bytes(se.mem_read(plen, 4)))[0] if plen else 0
+        if not buf or have < size:
+            wd(plen, size)
+            emu.set_last_error(10055)                # WSAENOBUFS
+            return 0xFFFFFFFF
+        e = bytearray(size)
+        struct.pack_into("<IIII", e, 0, 0x20066, 0, 0, 0)   # XP1_IFS_HANDLES | orderly | guaranteed | ...
+        e[16:32] = bytes.fromhex("e70f1ce62f44d1119a8700a0c91e80b4")      # MSAFD TCP provider id (Windows' own)
+        struct.pack_into("<I", e, 32, 1001)                                 # dwCatalogEntryId
+        struct.pack_into("<i", e, 36, 1)                                    # ProtocolChain.ChainLen
+        struct.pack_into("<iiiiiiiiiiii", e, 0x60, 2, 2, 16, 16, 2, 1, 6, 0, 0, 0, 0, 0)
+        e[0x60 + 48:0x60 + 48 + 4] = b"\0\0\0\0"
+        nm = "MSAFD Tcpip [TCP/IP]".encode("utf-16-le")
+        e[0x9C:0x9C + len(nm)] = nm
+        se.mem_write(buf, bytes(e))
+        return 1
+    table.replace("ws2_32", "WSAEnumProtocolsW", enum_protocols, argc=3)
+
+    # ------------------------------------------------------------ files
+    def set_attributes(name, func, argv):
+        return 1
+    table.replace("kernel32", "SetFileAttributesW", set_attributes, argc=2)
+    table.replace("kernel32", "SetFileAttributesA", set_attributes, argc=2)
+
+    def set_info_by_handle(name, func, argv):
+        h, cls, info, size = argv[0], argv[1] & 0xFFFFFFFF, argv[2], argv[3] & 0xFFFFFFFF
+        fm = emu.get_file_manager()
+        f = fm.get_file_from_handle(h) if hasattr(fm, "get_file_from_handle") else None
+        path = getattr(f, "path", None)
+        if cls in (4, 21) and info and path:         # FileDispositionInfo(Ex): delete on close
+            flag = se.mem_read(info, 1)[0]
+            if flag:
+                fm.delete_file(path)
+        return 1
+    table.replace("kernel32", "SetFileInformationByHandle", set_info_by_handle, argc=4)
+
+    # ------------------------------------------------------------ process creation attribute lists
+    def init_attr_list(name, func, argv):
+        lst, count, _flags, psize = argv[0], argv[1] & 0xFFFFFFFF, argv[2], argv[3]
+        need = 0x30 + 0x18 * max(count, 1)
+        have = struct.unpack("<Q", bytes(se.mem_read(psize, 8)))[0] if psize else 0
+        if not lst or have < need:
+            wq(psize, need)
+            emu.set_last_error(ERROR_INSUFFICIENT_BUFFER)
+            return 0
+        se.mem_write(lst, b"\0" * need)
+        return 1
+    table.replace("kernel32", "InitializeProcThreadAttributeList", init_attr_list, argc=4)
+    table.replace("kernel32", "UpdateProcThreadAttribute", lambda n, f, a: 1, argc=7)
+    table.replace("kernel32", "DeleteProcThreadAttributeList", lambda n, f, a: 0, argc=1)

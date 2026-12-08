@@ -262,9 +262,11 @@ def install(sess, se):
 
     from . import syncapi, missing
     missing.install(sess, table)
+    missing.install_more(sess, table)
     syncapi.install(sess, table)
-    from . import winsock
+    from . import winsock, files
     winsock.install(sess, table)
+    files.install(sess, table)
 
     # ---------------------------------------------------------------- named-API dump triggers
     fired = set()

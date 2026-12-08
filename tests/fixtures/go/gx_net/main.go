@@ -5,6 +5,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha1"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -31,24 +33,42 @@ func main() {
 	if err != nil {
 		ws = "err:" + short(err)
 	} else {
+		const key = "d2FpbmVtdS1maXh0dXJlIQ=="
 		fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: ws.example.invalid:8080\r\nUpgrade: websocket\r\n"+
-			"Connection: Upgrade\r\nSec-WebSocket-Key: d2FpbmVtdS1maXh0dXJlIQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+			"Connection: Upgrade\r\nSec-WebSocket-Key: "+key+"\r\nSec-WebSocket-Version: 13\r\n\r\n")
 		conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 		r := bufio.NewReader(conn)
 		line, _ := r.ReadString('\n')
 		ws = strings.TrimSpace(line)
+		accept := ""
 		for {
 			l, err := r.ReadString('\n')
 			if err != nil || l == "\r\n" {
 				break
 			}
+			if k, v, ok := strings.Cut(l, ":"); ok && strings.EqualFold(k, "Sec-WebSocket-Accept") {
+				accept = strings.TrimSpace(v)
+			}
 		}
+		sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		if accept == base64.StdEncoding.EncodeToString(sum[:]) {
+			ws += " accept=ok"
+		} else {
+			ws += " accept=bad"
+		}
+		// A client frame is masked (RFC 6455): text "hello", mask 1 2 3 4.
+		mask := []byte{1, 2, 3, 4}
+		frame := []byte{0x81, 0x80 | 5}
+		frame = append(frame, mask...)
+		for i, c := range []byte("hello") {
+			frame = append(frame, c^mask[i%4])
+		}
+		conn.Write(frame)
 		hdr := make([]byte, 2)
 		if _, err := io.ReadFull(r, hdr); err == nil && hdr[0] == 0x81 {
 			payload := make([]byte, hdr[1]&0x7f)
 			io.ReadFull(r, payload)
 			ws += " frame=" + string(payload)
-			conn.Write([]byte{0x81, 0x05, 'h', 'e', 'l', 'l', 'o'})
 		}
 		conn.Close()
 	}

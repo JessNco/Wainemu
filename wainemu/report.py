@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import collections
 import json
+import re
 import zlib
 
 from . import SCHEMA, __version__
@@ -281,7 +282,17 @@ def build(sess, settings: dict) -> dict:
 
     # ------------------------------------------------------------------ markers
     markers = []
+    ws_msgs = getattr(sess, "ws_messages", [])
+    outgoing += [m["payload"] for m in ws_msgs]
     out_blob = b"\n".join(x for x in outgoing if x)
+    # Data sent base64-encoded inside a larger message (JSON fields): decode each base64 run too.
+    decoded = []
+    for run in re.findall(rb"[A-Za-z0-9+/]{24,}={0,2}", out_blob)[:20000]:
+        try:
+            decoded.append(base64.b64decode(run + b"=" * (-len(run) % 4)))
+        except Exception:  # noqa: BLE001
+            pass
+    out_blob += b"\n" + b"\n".join(decoded)
     read_paths = {p for p, f in files.items() if "read" in f["actions"] or "open" in f["actions"]}
     for pf in profmod.planted_files(sess.prof):
         m = pf["marker"]
@@ -366,7 +377,10 @@ def build(sess, settings: dict) -> dict:
         "registry": registry,
         "network": {"dns": dns[:EVENTS_CAP], "http_requests": http[:EVENTS_CAP], "http_replies": replies,
                     "sockets": sockets[:EVENTS_CAP], "socket_scripts": tcp,
-                    "reply_reads": sess.reply_reads},
+                    "reply_reads": sess.reply_reads,
+                    "websocket_messages": [{"untrusted_host": text(m["host"], 260), "port": m["port"],
+                                            "opcode": m["opcode"], "payload": blob(m["payload"], 512)}
+                                           for m in ws_msgs[:EVENTS_CAP]]},
         "processes": {"events": processes[:EVENTS_CAP], "api_calls": proc_calls,
                       "injection_writes": sess.inject_log[:EVENTS_CAP]},
         "environment_checks": checks[:EVENTS_CAP],
