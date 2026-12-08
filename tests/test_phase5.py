@@ -86,3 +86,33 @@ def test_test_case_gets_past_its_c2_lookup_repeatably():
     b = emulate(fetch_sample(TEST_CASE), QUARANTINE / "test-runs" / "phase5-repeat", QUARANTINE,
                 "--net-script", str(NET), timeout=900)
     assert b.raw == a.raw
+
+
+def test_hundreds_of_short_lived_threads(run):
+    """The standing test case's family starts about 100 threads, then a 15-second watchdog thread per
+    request. Each thread has its own TEB below 4 GB; without reuse the TEB area ran out at the 112th
+    thread and CreateThread ended the run with an internal error (found 2026-12-08)."""
+    r = run("fx_manythreads", "--max-seconds", "200")
+    assert r.file_text("result_manythreads.txt") == "fx-manythreads: started=220 ended=220 watchdogs-fired=20"
+    assert r.doc["stop"]["reason"] == "exited"
+    t = r.doc["threads"]
+    assert t["threads"] == 221 and t["tebs_and_stacks_reused"] > 100
+    assert not any(lim["kind"] in ("engine_internal_error", "wrapper_error") for lim in r.doc["limitations"])
+
+
+@pytest.mark.sample
+def test_test_case_unscripted_stops_where_it_did_before_the_go_work():
+    """No network script: the payload's C2 retry loop runs until the engine's API-loop limit, as in
+    Phases 4 and 5; 135 requests, in rounds. The requests are compared by shape (each distinct request
+    labelled by first appearance), so this file names no host or path of the sample."""
+    r = sample_run(TEST_CASE)
+    assert r.rc == 0, r.stdout[-2000:]
+    assert r.doc["reached"] == "payload behaviour"
+    assert r.doc["stop"]["reason"] == "engine_api_loop_limit", r.doc["stop"]
+    assert not any(lim["kind"] in ("engine_internal_error", "wrapper_error") for lim in r.doc["limitations"])
+    reqs = [(h["method"], h["untrusted_host"], h["untrusted_path"]) for h in r.u["network"]["http_replies"]]
+    ids = {}
+    shape = "".join(chr(65 + ids.setdefault(x, len(ids))) for x in reqs)
+    assert len(reqs) == 135 and len(ids) == 5
+    assert shape == ("AA" + "BBCCDDEE" * 20)[:135]
+    assert [x[0] for x in reqs[:5]] == ["GET", "GET", "GET", "GET", "POST"]

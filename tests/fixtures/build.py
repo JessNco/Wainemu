@@ -32,6 +32,7 @@ FIXTURES = {
     "fx_apis2": ["-lkernel32"],
     "fx_strdec": ["-lkernel32"],
     "fx_sysdelay": ["-lkernel32"],
+    "fx_manythreads": ["-lkernel32"],
     "fx_dpapi": ["-lkernel32", "-lcrypt32", "-lbcrypt", "-lwininet"],
     "fx_inner": ["-lkernel32", "-Wl,--dynamicbase", "-Wl,--image-base,0x180000000"],
 }

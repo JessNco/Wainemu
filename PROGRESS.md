@@ -20,8 +20,8 @@ Build of Phases 1 to 5 of `docs/plan.md` (64-bit only), then Go support (branch 
 
 Phase 5's acceptance line holds; the build stops here (Phase 6 belongs to the owner's other repository).
 Go support (after Phase 5) is in `main` (82dd1c2); the follow-up "stolen data traceable to sent" is on
-`claude/go-support`: `tools/test.sh` on 2026-12-08: **62 passed, 0 failed, 1 skipped** (samples in
-quarantine; 16 min). The skip is the standing test
+`claude/go-support`: `tools/test.sh` on 2026-12-08: **64 passed, 0 failed, 1 skipped** (samples in
+quarantine; 13 min; after the many-threads fix). The skip is the standing test
 case's scripted run, whose network script was not available in this container (expected). Without
 `go`, the Go fixture tests skip; without samples, the sample tests skip.
 
@@ -153,6 +153,25 @@ markers read and sent, repeatable. The Go sample with its invented reply: Chrome
 Cookies (read from its own temp copies through winsqlite3) and the Discord token are decrypted and
 **sent** in its stealer report over the WebSocket; repeatable byte for byte; level payload
 behaviour.
+
+### Regression fixed: threads beyond the 111th (found by the owner, 2026-12-08)
+
+Symptom: with no network script, the standing test case and three relatives ended with
+`engine_internal_error` (standing case at pc 0x140035837, after 55 unscripted requests) instead of
+the engine's API-loop limit in the payload's C2 retry loop. Cause: the scheduler gave each thread a
+TEB from a fixed area below 4 GB (room for 111) and never took one back; this family starts about
+100 threads and then a watchdog thread per request, so the 112th `CreateThread` raised "no room
+for another TEB" inside the handler. It cut the run short: 55 of 135 requests, 2,493 of 5,534 API
+calls. Fix (`wainemu/sched.py`): an ended thread's TEB and stack are reused once it is no longer the
+running thread (all of them when a new run starts), zeroed first; if the area still fills with live
+threads, any free range below 4 GB is used. Now the run ends as the pre-Go build did (checked against
+a run of commit 63aee37 in its own environment): API-loop limit, 135 requests in the same rounds,
+5,534 API calls, 238.8 M blocks (old: 238.6 M). One difference, expected: within each round two
+requests made by different threads at about the same time come out in the other order, because
+threads now really interleave instead of running one after another. Tests: fixture `fx_manythreads`
+(220 threads, at most about 100 alive; fails without the fix at thread 111) and
+`test_test_case_unscripted_stops_where_it_did_before_the_go_work` (stop reason, request count and
+round shape, compared by shape so that no host or path of the sample is in the repository).
 
 ### Open points for the owner (Go work)
 
