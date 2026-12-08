@@ -231,3 +231,11 @@ The owner asked, after the Go work, that a stealer's exfiltration show as "sent"
 - **Result (2026-12-08)**: C fixture `fx_dpapi` and Go fixture `gx_browser` show their markers read and
   sent, repeatably. The Go sample, with its invented reply, now shows the browser password, cookie
   and Discord token markers **sent** to its (invented) C2, repeatably.
+
+### After Phase 5: regression fix, many threads (2026-12-08)
+
+With no network script the standing test case ended with `engine_internal_error` after 55 requests:
+per-thread TEBs were never reused and the area ran out at the 112th thread (this family starts about
+100 threads and a watchdog thread per request). Fixed by reusing ended threads' TEBs and stacks; the
+run again ends on the API-loop limit after 135 requests, as before the Go work. Pinned by
+`fx_manythreads` and a standing-test-case test of the stop reason and request shape.
