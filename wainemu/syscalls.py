@@ -119,6 +119,10 @@ def dispatch(sess):
                                  "section": sec["name"] if sec else None,
                                  "args": [hex(x) for x in a[:6]], "status": hex(status), "note": note})
     uc.reg_write(X.UC_X86_REG_RAX, status)
+    sch = getattr(sess, "sched", None)
+    if sch is not None and sch.pending is not None:
+        # The thread blocked or yielded in a system call: switch at the next block (wainemu.sched).
+        sch.slice_end = 0
 
 
 def _via_handler(sess, name, a):

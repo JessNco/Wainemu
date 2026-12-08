@@ -15,7 +15,8 @@
   "bios": {"SystemManufacturer": "Dell Inc.", "SystemProductName": "OptiPlex 7070", "BIOSVendor": "Dell Inc.",
            "BIOSVersion": "1.21.0", "BIOSReleaseDate": "08/14/2023", "BaseBoardManufacturer": "Dell Inc.", "BaseBoardProduct": "0YNVJG"},
   "network": {"adapter_description": "Intel(R) Ethernet Connection (7) I219-LM", "mac_address": "D8-9E-F3-41-7A-2C",
-              "ip_address": "192.168.1.23", "subnet_mask": "255.255.255.0"},
+              "ip_address": "192.168.1.23", "subnet_mask": "255.255.255.0",
+              "gateway": "192.168.1.1", "dns_server": "192.168.1.1"},
   "debugger": {"present": false, "remote_present": false, "nt_global_flag": 0, "kernel_debugger": false},
   "processes": [
     {"name": "System", "pid": 4, "path": "[System Process]"},

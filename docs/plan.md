@@ -192,3 +192,25 @@ line holds.
    repository exists, nothing beyond the Phase 0 spike is built. From Phase 1 the wrapper, fixtures
    and tests are developed there, and this repository only calls it (as `emulate` calls JavaByte).
 3. **32-bit programs are out of scope until Phase 4 is done.** Phases 0 to 4 are 64-bit only.
+
+## After Phase 5: Go programs
+
+Asked by the owner on 2026-12-08, after an analyst run of a Go program (Go 1.27, x64, stripped; a
+remote-control tool and stealer with a plain `ws://` C2; `8e2b2383317476019795cb48f6435dd24bdb2854344939042e286c457386dd82`)
+ended at "packer stub" with `engine_invalid_read` at 0x140048709 and no activity.
+
+- Cause: the engine's TEB is one page with the PEB right after it, so Go's TLS slot (TEB+0x1480,
+  where the runtime keeps `g`) was PEB memory; and beyond that, Go needs threads that really run
+  and wait (scheduler threads, sysmon, stop-the-world), waitable timers, an I/O completion port with
+  wait completion packets, and overlapped Winsock.
+- Work: four purpose-built Go fixtures (`tests/fixtures/go`), each gap fixed in the wrapper and listed
+  in `docs/engine-bugs.md` (#17 to #23); a deterministic scheduler for the guest's threads
+  (`wainemu/sched.py`), real wait semantics (`wainemu/syncapi.py`), Go-style sockets and WebSocket
+  scripts (`wainemu/winsock.py`), directory listings (`wainemu/files.py`). Details: `PROGRESS.md`.
+- **Result (2026-12-08)**: all Go fixtures pass, repeatably. The Go sample reaches **payload
+  behaviour** without a script (installs itself, relaunches its copy, tries its C2 over WebSocket)
+  and, with an invented C2 reply kept in quarantine, runs its stealer command: it reads planted
+  profile files (4) and reports what it found over the WebSocket, repeatably byte for byte.
+  Ceiling: stolen values are not sent, because the program's database access needs `winsqlite3.dll`
+  and its key decryption needs `CryptUnprotectData` to succeed, neither of which the engine
+  provides; markers show "read", not "sent".

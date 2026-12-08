@@ -3,6 +3,7 @@
 
     python3 tests/fixtures/build.py <outdir>
 """
+import os
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,27 @@ def cc(name, libs, out, extra_inc=None):
     subprocess.run(cmd, check=True)
 
 
+GO_FIXTURES = ["gx_hello", "gx_sched", "gx_net", "gx_stealer"]
+
+
+def build_go(out: Path):
+    """Go fixtures (standard library only), cross-compiled for windows/amd64 with the toolchain that
+    tests/fixtures/go/go.mod names (the go command fetches it from the Go module proxy if needed).
+    Skipped, with a note, if no go command is installed; the Go tests then skip."""
+    go = shutil.which("go")
+    if go is None:
+        print("go not found: Go fixtures not built", file=sys.stderr)
+        return
+    env = {**os.environ, "GOOS": "windows", "GOARCH": "amd64", "CGO_ENABLED": "0", "GOFLAGS": "-mod=mod"}
+    for name in GO_FIXTURES:
+        r = subprocess.run([go, "build", "-trimpath", "-ldflags=-buildid=", "-o", str(out / f"{name}.exe"), f"./{name}"],
+                           cwd=SRC / "go", env=env, capture_output=True, text=True)
+        if r.returncode != 0:
+            # Typically: the toolchain named in go.mod could not be fetched. The Go tests then skip.
+            print(f"Go fixture {name} not built: {r.stderr.strip()[-400:]}", file=sys.stderr)
+            return
+
+
 def main(out: Path) -> int:
     if shutil.which(CC) is None:
         print(f"{CC} not found", file=sys.stderr)
@@ -57,6 +79,7 @@ def main(out: Path) -> int:
     (gen / "inner_blob.h").write_text(f"static const unsigned char inner_blob[] = {{{rows}}};\n"
                                       f"static const unsigned int inner_len = {len(enc)};\n")
     cc("fx_crypter", ["-lkernel32"], out, extra_inc=gen)
+    build_go(out)
     # C++ with the normal (static) CRT: throw/catch goes through table-based SEH and RtlUnwindEx.
     subprocess.run([CC.replace("gcc", "g++"), "-O1", "-static", "-Wl,--no-insert-timestamp",
                     str(SRC / "fx_cxx.cpp"), "-o", str(out / "fx_cxx.exe")], check=True)

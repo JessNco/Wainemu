@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import collections
 import json
+import re
 import zlib
 
 from . import SCHEMA, __version__
@@ -148,11 +149,6 @@ def build(sess, settings: dict) -> dict:
     if len(api_events) > API_CALLS_IN_DOC:
         sess.limit("output_capped", f"api_calls holds the first {API_CALLS_IN_DOC} of {len(api_events)} calls; "
                    "all are in trace.jsonl")
-    threads = counts.get("kernel32.CreateThread", 0)
-    deferred = threads - getattr(sess, "threads_run_on_wait", 0)
-    if deferred > 0:
-        sess.limit("threads_deferred", "threads that were never waited on run only after the creating thread "
-                   "ends (a waited-on thread runs at the wait)", count_threads=deferred)
 
     # ------------------------------------------------------------------ files
     planted = {pf["path"].lower(): pf for pf in profmod.planted_files(sess.prof)}
@@ -286,7 +282,17 @@ def build(sess, settings: dict) -> dict:
 
     # ------------------------------------------------------------------ markers
     markers = []
+    ws_msgs = getattr(sess, "ws_messages", [])
+    outgoing += [m["payload"] for m in ws_msgs]
     out_blob = b"\n".join(x for x in outgoing if x)
+    # Data sent base64-encoded inside a larger message (JSON fields): decode each base64 run too.
+    decoded = []
+    for run in re.findall(rb"[A-Za-z0-9+/]{24,}={0,2}", out_blob)[:20000]:
+        try:
+            decoded.append(base64.b64decode(run + b"=" * (-len(run) % 4)))
+        except Exception:  # noqa: BLE001
+            pass
+    out_blob += b"\n" + b"\n".join(decoded)
     read_paths = {p for p, f in files.items() if "read" in f["actions"] or "open" in f["actions"]}
     for pf in profmod.planted_files(sess.prof):
         m = pf["marker"]
@@ -360,6 +366,9 @@ def build(sess, settings: dict) -> dict:
                       "max_seconds": sess.budget.max_seconds, "api_calls_used": len(api_events),
                       "max_api_calls": sess.budget.max_api_calls, "api_loop_calls": sess.budget.api_loop_calls,
                       "distinct_blocks": len(sess._seen), "dump_bytes_used": sess.quarantine.used}
+    sch = getattr(sess, "sched", None)
+    if sch is not None:
+        doc["threads"] = sch.describe()
     doc["memory_dumps"] = [{k: v for k, v in r.items() if k != "path"} for r in sess.quarantine.records]
     doc["untrusted"] = {
         "api_calls": api_calls,
@@ -368,11 +377,15 @@ def build(sess, settings: dict) -> dict:
         "registry": registry,
         "network": {"dns": dns[:EVENTS_CAP], "http_requests": http[:EVENTS_CAP], "http_replies": replies,
                     "sockets": sockets[:EVENTS_CAP], "socket_scripts": tcp,
-                    "reply_reads": sess.reply_reads},
+                    "reply_reads": sess.reply_reads,
+                    "websocket_messages": [{"untrusted_host": text(m["host"], 260), "port": m["port"],
+                                            "opcode": m["opcode"], "payload": blob(m["payload"], 512)}
+                                           for m in ws_msgs[:EVENTS_CAP]]},
         "processes": {"events": processes[:EVENTS_CAP], "api_calls": proc_calls,
                       "injection_writes": sess.inject_log[:EVENTS_CAP]},
         "environment_checks": checks[:EVENTS_CAP],
         "markers": markers,
+        "console": text(bytes(getattr(sess, "console", b"")), 64 * 1024),
         "syscalls": sess.syscall_log,
         "strings": {"static": strs(strings.get("static")), "in_memory": strs(strings.get("in_memory"))},
     }

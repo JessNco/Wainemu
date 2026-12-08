@@ -54,6 +54,8 @@ class Budget:
     max_api_calls: int = 3_000_000
     max_trace_events: int = 2_000_000
     max_dump_bytes: int = 512 * 1024 * 1024
+    quantum_blocks: int = 100_000                     # a thread runs at most this many blocks before the next one
+    drift_blocks: int = 100_000                       # the simulated clock moves 1 ms every this many blocks
 
 
 @dataclass
@@ -105,6 +107,10 @@ class Session:
         self.reply_reads = []
         self._t0 = None
         self._stopping = False
+        self.sched = None
+        self.ip_names = {}                             # address -> names that resolved to it
+        self.budget_quantum = budget.quantum_blocks
+        self.budget_drift = budget.drift_blocks
         self._parse_pe()
 
     # ------------------------------------------------------------------ limitations
@@ -184,7 +190,12 @@ class Session:
 
         def get_address(self_, domain):
             ip = sess.net.resolve(domain)
-            return ip if ip else orig_get_address(self_, domain)
+            ip = ip if ip else orig_get_address(self_, domain)
+            if ip:
+                names = sess.ip_names.setdefault(ip, [])
+                if domain.lower() not in names:
+                    names.append(domain.lower())
+            return ip
         netman.NetworkManager.get_address = get_address
 
         def get_response(self_):
@@ -216,11 +227,12 @@ class Session:
 
         def connect(self_, sock, host, port):
             orig_connect(self_, sock, host, port)
-            idx, replies = sess.net.tcp_replies(host, port)
+            idx, replies = sess.net.tcp_replies(host, port, sess.ip_names.get(host, ()))
             sock.curr_packet = io.BytesIO(b"".join(replies))
+            sock._wn_rule = sess.net.tcp_rules[idx] if idx is not None else None
             sess.tcp_log.append({"host": host, "port": port, "rule": idx})
-            if idx is None:
-                sess.limit("network_unscripted", "a socket connection matched no rule of the network script; it gets no data")
+            # A connection with no tcp rule may still be an HTTP exchange answered from the http rules
+            # (wainemu.winsock); what it sends decides whether it is unscripted.
         netman.NetworkManager.connect = connect
 
     # ------------------------------------------------------------------ hooks
@@ -307,6 +319,18 @@ class Session:
         st["blocks"] += 1
         if st["blocks"] >= self._next_event:
             self._periodic()
+        sch = self.sched
+        if sch is not None:
+            run = self.emu.curr_run
+            if run is not sch.run:
+                # A new run (the program's entry, a child process, an initializer): its thread becomes
+                # the first thread of a fresh scheduler state, at its first block.
+                if addr == getattr(run, "start_addr", None) or self.section_of(addr) is not None \
+                        or not self._is_engine_pc(addr):
+                    sch.new_run(run)
+                    sch.adopt_main()
+            elif st["blocks"] >= sch.slice_end or st["blocks"] >= sch.next_drift:
+                sch.on_block(addr, st["blocks"])
         if self.deferred_unhooks:
             for h in self.deferred_unhooks:
                 self.uc.hook_del(h)

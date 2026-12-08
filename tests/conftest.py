@@ -22,6 +22,8 @@ REPO = Path(__file__).resolve().parent.parent
 QUARANTINE = Path(os.environ.get("WAINEMU_QUARANTINE", Path.home() / ".local/share/wainemu/quarantine"))
 
 TEST_CASE = "f0d89955a2243602a0a4bf309e09f447444d940d1e58f51f0b415b8f3db47e42"
+# A Go program (Go 1.27, x64, stripped): a remote-control tool and stealer with a plain ws:// C2.
+GO_SAMPLE = "8e2b2383317476019795cb48f6435dd24bdb2854344939042e286c457386dd82"
 STUBS = {
     "640aa4317f5df4cbb072414c88abffb6ba53bc02c9291b461cb24be05b70b910":
         "61c48684405959f30b3342645117e61590e3c8ae028202e54e983baf1bd7d016",

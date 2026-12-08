@@ -83,9 +83,13 @@ class NetScript:
             return r["_index"], int(r.get("status", 200)), dict(r.get("headers", {})), r["_body"]
         return None, 404, {}, b""
 
-    def tcp_replies(self, host: str, port: int):
+    def tcp_replies(self, host: str, port: int, names=()):
+        """The first rule whose host pattern matches the address (or a name that resolved to it) and port."""
         for r in self.tcp_rules:
-            if fnmatch.fnmatch(str(host), str(r.get("host", "*"))) and int(r.get("port", port)) == int(port):
+            pat = str(r.get("host", "*")).lower()
+            if not any(fnmatch.fnmatch(str(h).lower(), pat) for h in (host, *names)):
+                continue
+            if int(r.get("port", port)) == int(port):
                 return r["_index"], list(r["_replies"])
         return None, []
 

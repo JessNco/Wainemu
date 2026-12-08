@@ -260,9 +260,42 @@ def install(sess, se):
     table.replace("wininet", "HttpQueryInfoA", status_code)
     table.replace("wininet", "HttpQueryInfoW", status_code)
 
-    from . import threads, missing
-    threads.install(sess, table)
+    from . import syncapi, missing
     missing.install(sess, table)
+    missing.install_more(sess, table)
+    syncapi.install(sess, table)
+    from . import winsock, files
+    winsock.install(sess, table)
+    files.install(sess, table)
+
+    # ---------------------------------------------------------------- console output
+    # What the program writes to its standard output and error (a Go program's fatal error and stack
+    # trace name exactly what it missed). Kept whole up to 64 KB; it is sample data (untrusted).
+    sess.console = bytearray()
+    CONSOLE_CAP = 64 * 1024
+
+    def std_handle(h):
+        proc = sess.emu.get_current_process()
+        return proc is not None and h in (proc.stdout, proc.stderr) and \
+            sess.emu.get_handle_table().get(h) is None
+
+    def console_write(wide):
+        def cb(name, argv):
+            h, buf, n = argv[0], argv[1], argv[2] & 0xFFFFFFFF
+            if not buf or not n or len(sess.console) >= CONSOLE_CAP or not std_handle(h):
+                return
+            nbytes = min(n * (2 if wide else 1), 2 * CONSOLE_CAP)
+            try:
+                data = bytes(se.mem_read(buf, nbytes))
+            except Exception:  # noqa: BLE001
+                return
+            if wide:
+                data = data.decode("utf-16-le", "replace").encode("utf-8", "replace")
+            sess.console += data[:CONSOLE_CAP - len(sess.console)]
+        return cb
+    table.pre("kernel32", "WriteFile", console_write(False))
+    table.pre("kernel32", "WriteConsoleA", console_write(False))
+    table.pre("kernel32", "WriteConsoleW", console_write(True))
 
     # ---------------------------------------------------------------- named-API dump triggers
     fired = set()
