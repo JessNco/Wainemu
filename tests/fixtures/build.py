@@ -32,6 +32,7 @@ FIXTURES = {
     "fx_apis2": ["-lkernel32"],
     "fx_strdec": ["-lkernel32"],
     "fx_sysdelay": ["-lkernel32"],
+    "fx_dpapi": ["-lkernel32", "-lcrypt32", "-lbcrypt", "-lwininet"],
     "fx_inner": ["-lkernel32", "-Wl,--dynamicbase", "-Wl,--image-base,0x180000000"],
 }
 
@@ -43,7 +44,7 @@ def cc(name, libs, out, extra_inc=None):
     subprocess.run(cmd, check=True)
 
 
-GO_FIXTURES = ["gx_hello", "gx_sched", "gx_net", "gx_stealer"]
+GO_FIXTURES = ["gx_hello", "gx_sched", "gx_net", "gx_stealer", "gx_browser"]
 
 
 def build_go(out: Path):

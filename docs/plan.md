@@ -214,3 +214,20 @@ ended at "packer stub" with `engine_invalid_read` at 0x140048709 and no activity
   Ceiling: stolen values are not sent, because the program's database access needs `winsqlite3.dll`
   and its key decryption needs `CryptUnprotectData` to succeed, neither of which the engine
   provides; markers show "read", not "sent".
+
+### After Phase 5: stolen data traceable to "sent" (2026-12-08)
+
+The owner asked, after the Go work, that a stealer's exfiltration show as "sent", not only "read".
+
+- An invented, per-profile Windows data protection (the engine's own blob format, keyed with a
+  secret derived from the profile's seed); a fake profile that is consistent the way a real one is:
+  Chromium `Local State` with a protected AES-256 key, `Login Data`, `Cookies` and `Web Data` as real
+  SQLite databases with "v10" AES-256-GCM values, Discord's `Local State` and its encrypted token.
+  Wallet, launcher, FTP and messenger files keep their plain markers. Fixed nonces: byte-identical.
+- A read-only SQLite layer for `winsqlite3.dll`/`sqlite3.dll` (`wainemu/sqlite.py`).
+- "Sent" matching now also sees a marker inside base64, hex, zip and gzip (a few levels deep), and
+  the stored encrypted form of a value counts too. Not covered: data the program encrypts itself,
+  other compressors, TLS.
+- **Result (2026-12-08)**: C fixture `fx_dpapi` and Go fixture `gx_browser` show their markers read and
+  sent, repeatably. The Go sample, with its invented reply, now shows the browser password, cookie
+  and Discord token markers **sent** to its (invented) C2, repeatably.

@@ -11,6 +11,7 @@ license = "MIT"
 requires-python = ">=3.10"
 dependencies = [
     "speakeasy-emulator==2.1.0",
+    "pycryptodome==4.7.0",   # used directly by wainemu.fakesecrets (the engine needs it anyway)
 ]
 
 [project.optional-dependencies]

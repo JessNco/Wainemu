@@ -19,10 +19,11 @@ Build of Phases 1 to 5 of `docs/plan.md` (64-bit only), then Go support (branch 
 ## Status
 
 Phase 5's acceptance line holds; the build stops here (Phase 6 belongs to the owner's other repository).
-Go support (after Phase 5) is done on `claude/go-support`, not merged: `tools/test.sh` on 2026-12-08:
-**58 passed, 0 failed, 1 skipped** (samples in quarantine; 18 min). The skip is the standing test
+Go support (after Phase 5) is in `main` (82dd1c2); the follow-up "stolen data traceable to sent" is on
+`claude/go-support`: `tools/test.sh` on 2026-12-08: **62 passed, 0 failed, 1 skipped** (samples in
+quarantine; 16 min). The skip is the standing test
 case's scripted run, whose network script was not available in this container (expected). Without
-`go`, the 6 Go fixture tests skip; without samples, the sample tests skip.
+`go`, the Go fixture tests skip; without samples, the sample tests skip.
 
 `tools/test.sh` on 2026-12-07: **50 passed, 0 failed, 0 skipped** (samples in quarantine; 12 min).
 Without samples and without `WAINEMU_SAMPLE_STORE`, the 7 sample tests are skipped and 43 pass.
@@ -119,21 +120,42 @@ per thread.
   Local State, Login Data, Cookies; the Discord token store, found by a directory search), and
   sends its stealer report (browser and wallet paths found) over the WebSocket. Repeatable byte for
   byte. Level: **payload behaviour**.
-- Ceiling: the stolen values themselves are not sent. Browser databases go through
-  `winsqlite3.dll` (`sqlite3_open_v2` etc.), which the engine does not have (stubbed: the open
-  fails, so no passwords or cookies); the Discord and Chrome master keys go through
-  `CryptUnprotectData`, which the engine answers with failure, so no token decrypts. Planted-file
-  markers therefore show "read", not "sent". The run ends on the engine's API-loop limit in the
+- (Ceiling at first: stolen values not sent, for lack of SQLite and of a profile whose keys
+  unprotect. Lifted the same day, see "Stolen data traceable to sent" below.) The run ends on the engine's API-loop limit in the
   program's persistence re-check loop (about 6 simulated hours after start).
 - Nothing the sample produced addressed an analyst or an AI.
 
+### Stolen data traceable to "sent" (owner's decision of 2026-12-08, done the same day)
+
+The owner chose to build what was the ceiling above. What was done:
+
+| Piece | Where | Proven by |
+|---|---|---|
+| Invented data protection: the engine's own `CryptProtectData`/`CryptUnprotectData` blob format (DPAPI version and provider id, description "wainemu invented data protection"), keyed with a secret derived only from the profile's seed and SID (engine bug #24) | `wainemu/fakesecrets.py`, set up in `engine._build` | `fx_dpapi` (round trip) |
+| Consistent fake profile: Chromium `Local State` with `encrypted_key` = base64("DPAPI" + protected AES-256 key); `Login Data`, `Cookies`, `Web Data` as real SQLite databases whose password, cookie and card values are "v10" + nonce + AES-256-GCM of the marker; Discord's `Local State` (own key) and its token store with `dQw4w9WgXcQ:` + base64(v10 of the marker token). Fixed nonces. Plain-marker files (wallets, launchers, FTP, messenger, documents) unchanged; one new planted file (`discord-local-state`); every marker unique | `wainemu/profile.py` (`planted_files`) | `test_phase2.py` (each encrypted value decrypts to its marker under the profile's key; the databases are real) |
+| SQLite for `winsqlite3.dll` and `sqlite3.dll`, read-only, from the emulated file (also a copy the program made, traced back to the planted file); other calls fail and are listed as `sqlite_unsupported`; every database and statement in `untrusted.sqlite` (engine bug #25) | `wainemu/sqlite.py` | `fx_dpapi`, `gx_browser` |
+| "Sent" matching: plain, UTF-16, base64, hex of the marker; the stored encrypted form (and its base64/hex); inside base64 runs, zip members and gzip streams found in anything sent (HTTP bodies, socket data, WebSocket payloads), up to three levels. Not covered: data the program encrypts or compresses otherwise itself, TLS | `wainemu/report.py` (`unwrap`) | `gx_browser` (posts a zip) |
+| AES-GCM through BCrypt | the engine's own (worked as is) | `fx_dpapi` |
+
+Dependency decision: the owner approved `cryptography`; it was not needed. The engine already
+depends on pycryptodome (its DPAPI and BCrypt use it), so the planted values are built with the
+same library; no new package was added, and pycryptodome is now pinned in `pyproject.toml`
+(4.7.0, the version installed with the engine).
+
+Test changes, with equal or stronger assertions: `test_phase2.py` no longer requires every
+planted file to contain its marker in clear (encrypted files contain its encrypted form, and the
+test now decrypts it with the profile's key and compares); `fx_stealer` (C) sends the token as
+stored, so the test checks the stored encrypted form in the request body instead of the clear
+marker; both still require "read" and "sent".
+
+Result: `fx_dpapi` "rt=1 key=32 pw=20 sent", `gx_browser` "passwords=1 cookies=1 tokens=1 sent=200",
+markers read and sent, repeatable. The Go sample with its invented reply: Chrome Login Data and
+Cookies (read from its own temp copies through winsqlite3) and the Discord token are decrypted and
+**sent** in its stealer report over the WebSocket; repeatable byte for byte; level payload
+behaviour.
+
 ### Open points for the owner (Go work)
 
-- Stolen values reach "sent" only if the planted secrets can be decrypted: a consistent fake DPAPI
-  (`CryptUnprotectData` succeeding for the blobs the profile plants) and a Discord token store
-  planted as a real AES-GCM ciphertext of the marker would show the token sent to the C2. It needs a
-  new dependency (`cryptography`, PyPI) and changes the planted files every stealer sees, so it is
-  left for the owner to decide. Browser passwords and cookies would further need `winsqlite3.dll`.
 - The engine's API-loop limit (5,000 calls with no new call site) ends long idle loops of Go programs
   (every timer and netpoll wake is an API call). It ended the sample's run after its persistence
   re-check loop had run for about 6 simulated hours, which is a reasonable end; a higher limit only
@@ -230,6 +252,7 @@ Tests that need a real sample are skipped unless the sample is already in quaran
 | Package | From | Why |
 |---|---|---|
 | `speakeasy-emulator==2.1.0` (brings unicorn 2.1.4, capstone, pefile, pydantic) | PyPI | the engine chosen in Phase 0 |
+| `pycryptodome==4.7.0` (already brought by the engine; now pinned because `wainemu.fakesecrets` imports it) | PyPI | the invented data protection and the encrypted planted values |
 | `pytest` | PyPI | tests |
 | `requests`, `pyzipper` | PyPI | `tools/fetch_sample.py` only |
 | `mingw-w64` | Ubuntu packages | building the fixtures |

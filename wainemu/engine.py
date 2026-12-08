@@ -167,6 +167,8 @@ class Session:
         cfg["code"]["coverage"] = False
         self.speakeasy_config = cfg
         self._patch_engine_classes()
+        from . import fakesecrets
+        fakesecrets.install_dpapi(self.prof)   # the profile's invented data protection secret
         self.se = speakeasy.Speakeasy(config=cfg, auto_mount=False)
         name = self.prof.get("sample_file_name", "setup.exe")
         self.module = self.se.load_module(data=self.data, filename=name)

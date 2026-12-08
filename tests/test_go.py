@@ -22,7 +22,7 @@ def _go_fixtures_built(request):
 NET = {"dns": {"c2.example.invalid": "203.0.113.10", "ws.example.invalid": "203.0.113.20",
                "exfil.wainemu.invalid": "203.0.113.30"},
        "http": [{"host": "c2.example.invalid", "path": "/status", "status": 200, "body_text": "up"},
-                {"host": "exfil.wainemu.invalid", "path": "/upload", "method": "POST", "status": 200, "body_text": "ok"}],
+                {"host": "exfil.wainemu.invalid", "path": "*", "method": "POST", "status": 200, "body_text": "ok"}],
        "tcp": [{"host": "ws.example.invalid", "port": 8080, "websocket": {"messages_text": ["ready"]}}]}
 
 
@@ -116,6 +116,46 @@ def test_go_sample_with_invented_c2_replies_steals_repeatably():
     msgs = a.u["network"]["websocket_messages"]
     assert len(msgs) >= 2, "the hello and the reply to the scripted command"
     assert sum(m["read"] for m in a.u["markers"]) >= 3, "what it steals: planted profile files read"
+    m = {x["role"]: x for x in a.u["markers"]}
+    for role in ("chrome-login-data", "discord-token"):
+        assert m[role]["read"] and m[role]["sent"], f"{role}: decrypted and sent to the (invented) C2"
     b = emulate(fetch_sample(GO_SAMPLE), QUARANTINE / "test-runs" / "go-repeat", QUARANTINE,
                 "--net-script", str(GO_NET), timeout=900)
     assert b.raw == a.raw
+
+
+# ---------------------------------------------------------------------------- data protection and SQLite
+def test_c_stealer_unprotects_the_chrome_key_and_sends_a_password(run, tmp_path):
+    """CryptProtectData/CryptUnprotectData round trip; the planted Chrome key unprotects; one saved
+    password comes out of Login Data (winsqlite3) and BCrypt AES-GCM; it is posted."""
+    script = tmp_path / "net.json"
+    script.write_text(json.dumps(NET))
+    r = run("fx_dpapi", "--net-script", str(script))
+    m = {x["role"]: x for x in r.u["markers"]}
+    assert r.file_text("result_dpapi.txt") == "fx-dpapi: rt=1 key=32 pw=20 sent"
+    assert m["chrome-login-data"]["read"] and m["chrome-login-data"]["sent"]
+    assert m["chrome-local-state"]["read"] and not m["chrome-local-state"]["sent"]
+    sql = r.u["sqlite"]
+    assert sql and sql[0]["statements"][0]["rows"] == 1
+
+
+def test_go_stealer_decrypts_and_exfiltrates_a_zip(run, tmp_path):
+    """A typical Go stealer: Chrome key, Login Data (from a copy) and Cookies through winsqlite3, the
+    Discord token under Discord's own key; the loot goes out as a zip, and the markers are seen in it."""
+    script = tmp_path / "net.json"
+    script.write_text(json.dumps(NET))
+    r = run("gx_browser", "--net-script", str(script))
+    assert line(r) == "gx-browser: passwords=1 cookies=1 tokens=1 sent=200"
+    m = {x["role"]: x for x in r.u["markers"]}
+    for role in ("chrome-login-data", "chrome-cookies", "discord-token"):
+        assert m[role]["read"] and m[role]["sent"], role
+    assert any(x["copy_of_planted"] for x in r.u["sqlite"]), "the copy of Login Data is traced to the planted file"
+    assert not any(lim["kind"] in ("sqlite_unsupported", "api_stubbed") for lim in r.doc["limitations"])
+
+
+def test_go_stealer_is_repeatable(run, tmp_path):
+    script = tmp_path / "net.json"
+    script.write_text(json.dumps(NET))
+    a = run("gx_browser", "--net-script", str(script))
+    b = run("gx_browser", "--net-script", str(script))
+    assert a.raw and a.raw == b.raw

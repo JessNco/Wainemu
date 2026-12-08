@@ -78,6 +78,49 @@ def _data(rep, ref):
     return zlib.decompress(raw) if d.get("compression") == "zlib" else raw
 
 
+def unwrap(data: bytes, rounds: int = 3, cap: int = 64 << 20) -> bytes:
+    """`data` plus what is cheaply found inside it: base64 runs decoded, zip members and gzip streams
+    unpacked, a few rounds deep (base64 of a zip of JSON, ...). Used to see a marker leave the
+    program after it was encoded or packed. Not covered: encryption by the program itself, other
+    compressors, TLS."""
+    import gzip
+    import io
+    import zipfile
+    out = [data]
+    layer = [data]
+    total = len(data)
+    for _ in range(rounds):
+        found = []
+        for d in layer:
+            for run in re.findall(rb"[A-Za-z0-9+/_-]{24,}={0,2}", d)[:20000]:
+                for alt in (run, run.replace(b"-", b"+").replace(b"_", b"/")):
+                    try:
+                        found.append(base64.b64decode(alt + b"=" * (-len(alt) % 4)))
+                        break
+                    except Exception:  # noqa: BLE001
+                        pass
+            for m in re.finditer(rb"PK\x03\x04", d):
+                try:
+                    z = zipfile.ZipFile(io.BytesIO(d[m.start():]))
+                    for name in z.namelist()[:500]:
+                        found.append(name.encode("utf-8", "replace") + b"\n" + z.read(name)[:16 << 20])
+                except Exception:  # noqa: BLE001
+                    pass
+                break
+            for m in re.finditer(rb"\x1f\x8b\x08", d):
+                try:
+                    found.append(gzip.decompress(d[m.start():])[:16 << 20])
+                except Exception:  # noqa: BLE001
+                    pass
+        found = [f for f in found if f]
+        total += sum(len(f) for f in found)
+        if not found or total > cap:
+            break
+        out += found
+        layer = found
+    return b"\n".join(out)
+
+
 def _where(sess, addr):
     if addr is None:
         return None
@@ -284,20 +327,23 @@ def build(sess, settings: dict) -> dict:
     markers = []
     ws_msgs = getattr(sess, "ws_messages", [])
     outgoing += [m["payload"] for m in ws_msgs]
-    out_blob = b"\n".join(x for x in outgoing if x)
-    # Data sent base64-encoded inside a larger message (JSON fields): decode each base64 run too.
-    decoded = []
-    for run in re.findall(rb"[A-Za-z0-9+/]{24,}={0,2}", out_blob)[:20000]:
-        try:
-            decoded.append(base64.b64decode(run + b"=" * (-len(run) % 4)))
-        except Exception:  # noqa: BLE001
-            pass
-    out_blob += b"\n" + b"\n".join(decoded)
+    out_blob = unwrap(b"\n".join(x for x in outgoing if x))
+    # A database read through the SQLite layer (wainemu.sqlite) counts as a read of its file.
+    for p in getattr(sess, "sqlite_reads", ()):
+        f = files.setdefault(p.lower(), {"untrusted_path": text(p, 400), "actions": [], "bytes_read": 0,
+                                         "bytes_written": 0})
+        if p.lower() in planted:
+            f["planted_role"] = planted[p.lower()]["role"]
+        if "read" not in f["actions"]:
+            f["actions"].append("read")
+        f["bytes_read"] = max(f["bytes_read"], 1)
     read_paths = {p for p, f in files.items() if "read" in f["actions"] or "open" in f["actions"]}
     for pf in profmod.planted_files(sess.prof):
         m = pf["marker"]
         variants = [m.encode(), m.encode("utf-16-le"), base64.b64encode(m.encode()),
-                    m.encode().hex().encode(), m.lower().encode()]
+                    m.encode().hex().encode(), m.encode().hex().upper().encode(), m.lower().encode()]
+        for form in pf.get("forms", []):
+            variants += [form, base64.b64encode(form), form.hex().encode()]
         sent = any(v in out_blob for v in variants)
         written = [text(p, 200) for p, d in dropped.items() if any(v in d for v in variants)]
         lp = pf["path"].lower()
@@ -386,6 +432,12 @@ def build(sess, settings: dict) -> dict:
         "environment_checks": checks[:EVENTS_CAP],
         "markers": markers,
         "console": text(bytes(getattr(sess, "console", b"")), 64 * 1024),
+        "sqlite": [{"untrusted_path": text(r["path"], 400), "error": r.get("error"),
+                    "copy_of_planted": text(r["copy_of_planted"], 400) if r.get("copy_of_planted") else None,
+                    "statements": [{"untrusted_sql": text(x["sql"], 400), "rows": x.get("rows"),
+                                    "error": text(x.get("error"), 200) if x.get("error") else None}
+                                   for x in r["statements"]]}
+                   for r in getattr(sess, "sqlite_log", [])],
         "syscalls": sess.syscall_log,
         "strings": {"static": strs(strings.get("static")), "in_memory": strs(strings.get("in_memory"))},
     }
