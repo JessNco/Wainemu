@@ -116,6 +116,9 @@ def test_go_sample_with_invented_c2_replies_steals_repeatably():
     msgs = a.u["network"]["websocket_messages"]
     assert len(msgs) >= 2, "the hello and the reply to the scripted command"
     assert sum(m["read"] for m in a.u["markers"]) >= 3, "what it steals: planted profile files read"
+    m = {x["role"]: x for x in a.u["markers"]}
+    for role in ("chrome-login-data", "discord-token"):
+        assert m[role]["read"] and m[role]["sent"], f"{role}: decrypted and sent to the (invented) C2"
     b = emulate(fetch_sample(GO_SAMPLE), QUARANTINE / "test-runs" / "go-repeat", QUARANTINE,
                 "--net-script", str(GO_NET), timeout=900)
     assert b.raw == a.raw

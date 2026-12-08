@@ -34,3 +34,10 @@ Found while adding Go support (2026-12-08; all worked around in the wrapper, non
 | 21 | `WSAIoctl` ignores `SIO_GET_EXTENSION_FUNCTION_POINTER` (answers success and writes no pointer); there is no `GetAddrInfoW`, `WSASend`, `WSARecv` or `WSAGetOverlappedResult`. | `ConnectEx` is a NULL call; Go's resolver and every Go socket fail. | `wainemu/winsock.py` (pointers to handlers for `ConnectEx`, `AcceptEx`, ...; overlapped send/receive with Windows' completion semantics). |
 | 22 | `CreateFile` cannot open a directory (`FILE_FLAG_BACKUP_SEMANTICS`); no `GetFileInformationByHandleEx`, `GetVolumeInformationByHandleW`. | Go's `os.ReadDir`/`filepath.Glob` see no files: a stealer's search of a profile folder finds nothing. | `wainemu/files.py`: directory handles and listings from the emulated file system. |
 | 23 | No handlers for `GetAdaptersAddresses`, `WSAEnumProtocolsW`, `PowerRegisterSuspendResumeNotification`, `SetFileAttributesW`, `SetFileInformationByHandle`, `InitializeProcThreadAttributeList`/`UpdateProcThreadAttribute`. | Answered from the declaration (0): no network adapter (Go reports its local address as unknown), a skipped hide or delete. | `wainemu/missing.py` (`install_more`), from the profile. |
+
+Found while making stolen data traceable (2026-12-08, worked around in the wrapper):
+
+| # | Issue | Effect | Where |
+|---|---|---|---|
+| 24 | `CryptProtectData`/`CryptUnprotectData` use one key built into the engine (the same on every emulated machine), so nothing planted in a profile could be unprotected unless built with that key. | A stealer's Chrome or Discord key never unprotected: no saved password, cookie or token decrypted, so markers showed "read", never "sent". | `wainemu/fakesecrets.py`: the engine's data protection is keyed with an invented per-profile secret, and the planted `Local State` keys are protected with it. |
+| 25 | No SQLite module: `winsqlite3.dll`/`sqlite3.dll` calls are stubbed (return 1: the open fails). | Browser databases cannot be read. | `wainemu/sqlite.py`: read-only C API answered with Python's sqlite3. |
